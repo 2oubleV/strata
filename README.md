@@ -9,19 +9,30 @@
 > Tout tourne en local avec `make demo` (Spark sur la machine, MinIO et un
 > catalogue Iceberg REST dans Docker). Un tableau de bord Next.js (`web/`),
 > rendu statiquement à partir des exports JSON, montre l'activité chargée, la
-> santé de la source, les runs du pipeline et l'architecture.
+> santé de la source, les runs du pipeline et l'architecture. La fenêtre de
+> référence (les 30 premiers jours d'août 2025, 110,8 millions d'événements)
+> est chargée, et le tableau de bord est en ligne :
+> <https://strata-lakehouse.vercel.app> (code :
+> <https://github.com/2oubleV/strata>).
 
 Strata is a batch lakehouse over [GH Archive](https://www.gharchive.org/), the
 public GitHub event stream, with a dashboard that is rendered from what the
-pipeline exports. The pipeline (`pipeline/`) and the dashboard (`web/`) both
-run locally. Nothing is deployed, and the online path (Cloudflare R2, GitHub
-Actions) is written but has never run: see [Limits](#limits).
+pipeline exports.
+
+- Dashboard: <https://strata-lakehouse.vercel.app>
+- Source: <https://github.com/2oubleV/strata>
+
+The pipeline (`pipeline/`) runs on one machine. On 2026-12-25 it loaded its 30
+day reference window (2025-08-01 to 2025-08-30, 110,785,456 events). The
+dashboard (`web/`) is built by Vercel from this repository, from the exports
+committed with it. The online path of the pipeline (Cloudflare R2, the daily
+GitHub Actions workflow) is written but has never run: see [Limits](#limits).
 
 ## The dashboard
 
 | Overview | Source health | Pipeline | Architecture |
 |---|---|---|---|
-| [<img src="docs/screenshots/overview.png" width="200" alt="Overview page: the collapse of the source, then events per day by type, hours, repositories and pull requests">](docs/screenshots/overview.png) | [<img src="docs/screenshots/source-health.png" width="200" alt="Source health page: size of the hourly file against its baseline since 2024, month by month, and the loaded days">](docs/screenshots/source-health.png) | [<img src="docs/screenshots/pipeline.png" width="200" alt="Pipeline page: runs and task durations, rows per layer, data quality checks, storage against the budget">](docs/screenshots/pipeline.png) | [<img src="docs/screenshots/architecture.png" width="200" alt="Architecture page: pipeline diagram, what has never run, decisions, measured numbers, limits">](docs/screenshots/architecture.png) |
+| [<img src="docs/screenshots/overview.png" width="200" alt="Overview page: the collapse of the source, then events per day by type, hours, repositories and pull requests">](docs/screenshots/overview.png) | [<img src="docs/screenshots/source-health.png" width="200" alt="Source health page: size of the hourly file against its baseline since 2024, month by month, and the loaded days">](docs/screenshots/source-health.png) | [<img src="docs/screenshots/pipeline.png" width="200" alt="Pipeline page: runs and task durations, rows per layer, data quality checks, storage against the budget">](docs/screenshots/pipeline.png) | [<img src="docs/screenshots/architecture.png" width="200" alt="Architecture page: pipeline diagram, what has run and what never has, decisions, measured numbers, limits">](docs/screenshots/architecture.png) |
 
 Four pages, each one prerendered from the eight JSON files of `exports/`:
 
@@ -35,14 +46,15 @@ Four pages, each one prerendered from the eight JSON files of `exports/`:
 - **Pipeline** (`/pipeline`): runs and task durations, rows per layer and their
   reconciliation, every data quality check with its result, storage against
   the 8 GB budget.
-- **Architecture** (`/architecture`): the pipeline diagram, what has never run,
-  the decisions and their reasons, measured numbers, limits, and what changes
-  at 100 times the volume.
+- **Architecture** (`/architecture`): the pipeline diagram, what has run and
+  what never has, the decisions and their reasons, measured numbers (the
+  backfill as estimated, then as measured), limits, and what changes at 100
+  times the volume.
 
-The screenshots show the demo sample: two hours of 2025-09-10 and the whole
-day 2026-12-21. Every page reads its window, days and hours from the files, so
-the same site shows the 30 day reference window once it is loaded, and it says
-so when a day is partial ("2 of 24 hours").
+The screenshots show the 32 days the lake holds: the reference window, two
+hours of 2025-09-10 and the whole day 2026-12-21 (the last two are the demo
+sample). Every page reads its window, days and hours from the files, and it
+says so when a day is partial ("2 of 24 hours").
 
 ## Architecture
 
@@ -106,7 +118,8 @@ make down       # stop the two containers (data stays under data/)
 `make demo` loads two busy hours of 2025-09-10 and the whole day 2026-12-21
 (about 310 MB of downloads, kept for later runs, and about 1,100 HEAD requests
 to sample the size of the source since 2024). The first run takes a little over
-3 minutes, later runs about 1 minute.
+3 minutes, later runs about 1 minute. On a lake that held nothing else
+(2026-12-24), `make status` then printed:
 
 ```
 day          hours  bronze_lines  silver_rows  quarantine  duplicates  gold_events  bronze_MB  silver_MB  reconciled
@@ -114,9 +127,22 @@ day          hours  bronze_lines  silver_rows  quarantine  duplicates  gold_even
 2026-12-21      24       124,834      124,832           2           0      124,832      123.4        4.8  yes
 ```
 
-Two hours of 2025 hold 2.7 times more events than the whole day of 2026. The
-`completeness_vs_baseline` check reports 0.0558 for 2026-12-21 against a
-threshold of 0.8: a warning, recorded and exported, that does not stop the run.
+Two hours of 2025 hold 2.7 times more events than the whole day of 2026. In
+those runs the `completeness_vs_baseline` check reported 0.0558 for 2026-12-21
+against a threshold of 0.8: a warning, recorded and exported, that does not
+stop the run.
+
+The reference window is loaded by one command, with the stack started by
+`make up`:
+
+```bash
+cd pipeline && uv run strata backfill --start 2025-08-01 --end 2025-08-30
+```
+
+It downloads 59.8 GB and took 2 h 15 of task time here (see
+[Measured numbers](#measured-numbers)). When it stops on a failed day, it is
+started again with `--start` set to that day: a day is always loaded from the
+start and replaces what was there.
 
 Docker runs the object store and the catalog only (576 MB of memory limits,
 ports 9100 and 9101 on 127.0.0.1). Spark runs on the host: `local[4]`, 3 GB.
@@ -161,7 +187,7 @@ Checks that ship with the site (the last two need the Chromium of Playwright,
 
 ```bash
 cd web
-pnpm test            # formatting, schemas against the real exports, derivations, axis layout
+pnpm test            # formatting, schemas against the real exports, ratios from counts, derivations, axis layout
 pnpm check-numbers   # the figures shown on screen against the values in the JSON files
 pnpm screenshots     # every page at 1440x900 and 390x844, light and dark; fails on any
                      # console error or warning, failed request or horizontal overflow
@@ -177,7 +203,7 @@ design system is `docs/DESIGN.md`, shared with two sister dashboards.
 ## Decisions, and why
 
 The full list, with what was verified and what was not, is
-`docs/DECISIONS.md` (D1 to D18). The ones that shape the pipeline:
+`docs/DECISIONS.md` (D1 to D21). The ones that shape the pipeline:
 
 - **A rerun replaces the day, it never appends** (D8). Silver is written with
   an Iceberg overwrite of the day, daily gold tables with an overwrite of
@@ -214,14 +240,20 @@ The full list, with what was verified and what was not, is
   purged only when every critical check of the day passed.
 - **Everything downloaded is pinned** (D3, D4, D5). Jars by SHA-256, the MinIO
   image by digest.
-- **The dashboard computes nothing** (D18 and `docs/EXPORTS.md`). DuckDB writes
-  compact JSON, the site validates and draws it. No database, no API.
+- **The dashboard aggregates nothing** (D18 and `docs/EXPORTS.md`). DuckDB
+  writes compact JSON, the site validates and draws it. No database, no API.
+- **A percentage is rounded once** (D20). The exports carry ratios rounded to
+  four decimals next to the counts they come from. The site divides the counts
+  again when it loads the files, so the only rounding is the one that prints
+  the figure: 69,803,760 PushEvent out of 111,241,592 events is 62.7%, where
+  the rounded ratio 0.6275 printed 62.8%.
 
 ## Measured numbers
 
-From `docs/DECISIONS.md` section 6 and the exports, measured on 2026-12-24 on
-one machine (macOS arm64, 11 cores, 18 GB; Spark on the host, `local[4]`, 3 GB
-driver).
+From `docs/DECISIONS.md` section 6 and the exports, on one machine (macOS
+arm64, 11 cores, 18 GB; Spark on the host, `local[4]`, 3 GB driver).
+
+The demo sample, measured on 2026-12-24 on a lake that held nothing else:
 
 | What | Value |
 |---|---|
@@ -235,13 +267,71 @@ driver).
 | `bronze_to_silver` on four cores | 33.3 to 59.7 MB/s compressed, 58,600 to 105,200 lines/s |
 | Spark temp space | 353 MB for 1.3 million lines (266 bytes per line) |
 | Download | 6.5 to 9.1 MB/s on this connection |
-| Source sample | 1,088 hourly files probed since 2024, none missing; the latest is at 4.8% of its baseline |
+| Source sample | 1,088 hourly files probed since 2024, none missing; the latest was at 4.8% of its baseline |
 
-The reference window (2025-08-01 to 2025-08-30) **has not been loaded**. Its
-size was measured with 720 HEAD requests: 59.8 GB compressed, about 105 million
-events. The rest is an estimate: about 3.5 GB of silver (43% of the budget),
-2 h 20 to 3 h 50 for the backfill, 12 to 15 GB of disk at the peak. The command
-is `cd pipeline && uv run strata backfill --start 2025-08-01 --end 2025-08-30`.
+The reference window (2025-08-01 to 2025-08-30) was estimated on 2026-12-24
+from two afternoon hours of one day, then loaded on 2026-12-25 by the backfill
+command above:
+
+| What | Estimated | Measured |
+|---|---|---|
+| Compressed size of the 720 hourly files | 59,843,100,820 bytes (720 HEAD requests) | 59,843,100,820 bytes written to bronze, none missing |
+| Events | about 105 million | 110,785,456 (110,785,484 lines read, 28 duplicates removed, 0 quarantined) |
+| Events per day | 3.5 million | 3.46 to 3.82 million |
+| Silver | about 3.5 GB (32.78 bytes per event) | 3.94 GB (35.56 bytes per event) |
+| Bytes stored at the end | about 3.5 GB, 43% of the budget | 4.80 GB, 60.0% of the budget, bronze purged, for the whole lake of 32 days |
+| Duration | 2 h 20 to 3 h 50 | 2 h 15 inside the eight tasks (2 h 19 as the command timed its 30 days) |
+| Peak disk on the machine | 12 to 15 GB | not measured |
+| Peak memory | not estimated | not measured |
+
+Every one of the 30 days reconciles in `make status`. The stored bytes are
+0.84 GB above the 3.96 GB of current silver files: 0.82 GB is six earlier
+versions of the three days that were loaded more than once, which the
+snapshots keep for 24 hours, and 28 MB is metadata and the small tables.
+
+Where the 2 h 15 went, over the successful run of each day: `ingest_bronze`
+(download, verify, upload) 89.4 min, `bronze_to_silver` 23.9 min, the six other
+tasks 21.7 min. A day took 167 to 393 s of task time, 254 s at the median. The
+command started at 02:42 and ended at 20:12 local time, which measures
+nothing: the laptop slept, lid closed, from about 03:55 to 18:56.
+
+Of the 281 task runs of the backfill, 6 failed, all recorded in
+`ops.pipeline_runs`, and each day concerned was run again until it reconciled:
+
+- Three times on 2025-08-14, the DuckDB cross-check could not read a table's
+  metadata file: MinIO answered HTTP 403 with `RequestTimeTooSkewed` (the
+  request time and the server's time were too far apart), after Spark had read
+  and written the same tables in the same runs. The laptop was asleep and
+  waking for seconds at a time; the Docker clock was measured 571 s behind the
+  host at one point.
+- Three times, a listing of the whole bucket timed out after 3 seconds, the
+  default request timeout of the AWS SDK behind pyarrow: once in `retention`
+  on 2025-08-14, then in `export_serving` on 2025-08-25 and 2025-08-26. The
+  timeout is now 60 seconds (D19); the last five days ran without a failure.
+
+With the 32 days the lake holds (exports of 2026-12-25): 111,241,592 events in silver,
+1,090 hourly files probed since 2024, none missing, the latest at 3.9% of its
+baseline. Three figures were checked outside the pipeline: the bronze bytes
+equal the total of the 720 HEAD requests; one file downloaded by hand
+(2025-08-17 10h) has 150,065 lines and as many distinct ids, the number
+`gold.hourly_heatmap` gives for that hour; the totals recomputed with DuckDB
+from `exports/parquet` equal the JSON files.
+
+## What is online
+
+As of 2026-12-25:
+
+- **Continuous integration.** `ci.yml` ran twice on GitHub Actions, both runs
+  green. In the first, the pipeline job (setup, lint, tests) took 125 s and
+  the dashboard job (lint, typecheck, unit tests, build) 38 s.
+- **The dashboard.** Vercel (Hobby plan) builds `web/` from this repository at
+  every push to `main`, on Node 24; the build observed took 35 s.
+  `STRATA_DATA_URL` is not set there, so the pages come from `web/data/`. On
+  that host the four pages were loaded in headless Chromium at 375 and
+  1440 px, light and dark, with no console message and no horizontal
+  overflow. Firefox, Safari and a touch device were not tried.
+- **The repository.** Public, branch `main`, with `exports/` and `web/data/`
+  committed for the 32 days.
 
 ## Limits
 
@@ -249,22 +339,30 @@ Never run:
 
 - **Cloudflare R2 and R2 Data Catalog.** The configuration path follows
   Cloudflare's PySpark example. There is no account.
-- **GitHub Actions.** `ci.yml` (pipeline and dashboard jobs) and `daily.yml`
-  (cron, off until the repository variable `STRATA_ENABLED` is true) are
-  written and have never run.
-- **The 30 day backfill.** A full day at 2025 volume has never been processed
-  end to end; the estimate above is built on two hours of one day and on a
-  benchmark made of copies.
-- **Publishing the exports and deploying the site.** The pipeline writes the
-  exports to a local directory, and the dashboard has only been built and
-  served on a local machine. `STRATA_DATA_URL` was tested against a local
-  static server only.
+- **The daily workflow.** `daily.yml` (cron, off until the repository variable
+  `STRATA_ENABLED` is true) is written for R2 and has never run.
+- **Publishing the exports.** Writing them to a public R2 prefix is not
+  implemented: the pipeline writes them to a local directory and a copy is
+  committed. `STRATA_DATA_URL` was tested against a local static server only.
+- **The Airflow UI pages.** The optional container was checked from the
+  outside; nobody logged in to look at the pages.
+
+Not measured:
+
+- Peak disk and peak memory during the backfill. What is known: 30 days of
+  3.46 to 3.82 million events each went through with the 3 GB driver.
 
 Known weaknesses:
 
-- One hour of day (15h UTC) has a baseline, so a day's completeness compares
-  one file with one baseline. Sampling every hour exists as a flag and was not
-  run.
+- Only the 15h UTC file is sampled every day, so its baseline is the median of
+  273 files. The 23 other hours of day have a baseline only because loaded
+  days fall inside the baseline period: each is the median of 30 or 31 files,
+  the loaded days themselves. Sampling every hour of the whole period exists
+  as a flag and was not run.
+- The baseline has no day of the week in it. Seven full days of the reference
+  window, all Saturdays or Sundays, sit under the 80% threshold (68.2% to
+  78.9% of the baseline): the check cannot tell a weekend from a source that
+  publishes less.
 - The baseline period (January to September 2025) straddles two regimes of the
   source: the median 15h file goes from 129.0 MB in May 2025 to 88.0 MB in
   June 2025.
@@ -275,21 +373,19 @@ Known weaknesses:
   time.
 - Orphan files are not cleaned, silver is not sorted, and the Spark JSON
   parser accepts some malformed lines instead of quarantining them.
-- The dashboard with 30 or more days was only checked against a synthetic
-  dataset (`web/scripts/make-fixture.mjs`), not against a real backfill.
 
 ## At 100 times the volume
 
 Nothing here was run. It is arithmetic on the measured numbers above (one day
-of the reference window times 100: about 352 million events and 199 GB
-compressed a day), followed by what would have to change.
+of the reference window as it was loaded, times 100: about 369 million events
+and 199 GB compressed a day), followed by what would have to change.
 
 | Dimension | At 100 times | What changes |
 |---|---|---|
-| Download | 6 h 05 to 8 h 31 for one day at the measured rate | Ingestion runs next to the object store and in parallel. The rate did not rise between 2 and 8 streams here: the connection was the limit. |
-| Bronze to silver | 56 min to 1 h 40 for one day on four cores | The same Spark job on a cluster (the master is already a setting). Spark reads bronze from the object store, which reverses D1. |
-| Deduplication | about 94 GB of shuffle space for one day | A window over the ids of a whole day becomes the largest consumer of temporary disk. Its memory use on a full 2025 day was never observed. |
-| Silver | 11.5 GB per day, 346 GB for 30 days | The 8 GB budget would hold about 17 hours. A day needs many files of a target size and a sort order. |
+| Download | 4 h 58 for one day at the rate of the backfill (11.2 MB/s through `ingest_bronze`) | Ingestion runs next to the object store and in parallel. The rate did not rise between 2 and 8 streams on the demo sample, which suggests the connection was the limit. |
+| Bronze to silver | 1 h 20 for one day on four cores (41.7 MB/s over the backfill) | The same Spark job on a cluster (the master is already a setting). Spark reads bronze from the object store, which reverses D1. |
+| Deduplication | about 98 GB of shuffle space for one day (266 bytes per line, from the benchmark) | A window over the ids of a whole day becomes the largest consumer of temporary disk. Its peak disk and memory use on a real day were not measured during the backfill. |
+| Silver | 13.1 GB per day, 394 GB for 30 days | The 8 GB budget would hold about 15 hours. A day needs many files of a target size and a sort order. |
 | Catalog and orchestration | several days loading at once | A managed REST catalog and an Airflow deployment with a scheduler and a real database, instead of SQLite and one process. |
 | Checks | the same checks on 100 times the rows | Their cost grows with the day; counting distinct ids with a second engine at that size was not measured. |
 | Gold, exports, dashboard, source health | the same grain | Nothing: the aggregates do not grow with the number of events, and probing sizes does not depend on the volume. |

@@ -48,6 +48,11 @@ export default async function SourceHealthPage() {
   ).length;
   const sampleBaseline = baseline.by_hour.find((hour) => hour.hour_utc === sampleHour) ?? null;
   const hoursWithBaseline = baseline.by_hour.map((hour) => hour.hour_utc);
+  // Hours of day other than the sampled one get a baseline only from loaded
+  // days that fall inside the baseline period.
+  const otherBaselines = baseline.by_hour.filter((hour) => hour.hour_utc !== sampleHour);
+  const otherSamplesLow = Math.min(...otherBaselines.map((hour) => hour.samples));
+  const otherSamplesHigh = Math.max(...otherBaselines.map((hour) => hour.samples));
 
   // The last month whose median is still at or above the threshold, and the
   // first one after it: where the curve breaks, read from the data.
@@ -270,6 +275,19 @@ export default async function SourceHealthPage() {
                 </Note>
               </div>
             ) : null}
+            {sampleBaseline && otherBaselines.length > 0 ? (
+              <div className="mt-4">
+                <Note kind="partial">
+                  Only the {hourLabel(sampleHour)} UTC file is sampled every day: its baseline is the median of{" "}
+                  {int(sampleBaseline.samples)} files. The {plural(otherBaselines.length, "other hour")} of day got a
+                  baseline from the loaded days that fall inside the baseline period,{" "}
+                  {otherSamplesLow === otherSamplesHigh
+                    ? int(otherSamplesLow)
+                    : `${int(otherSamplesLow)} to ${int(otherSamplesHigh)}`}{" "}
+                  files each. For those hours, these days are compared with their own median.
+                </Note>
+              </div>
+            ) : null}
           </div>
         </div>
       </Section>
@@ -359,7 +377,7 @@ export default async function SourceHealthPage() {
                     <th scope="col" className="num">
                       Share of baseline
                     </th>
-                    <th scope="col">Check</th>
+                    <th scope="col">Against the threshold</th>
                   </tr>
                 }
                 rows={ingestedDays.map((day) => (
@@ -379,9 +397,9 @@ export default async function SourceHealthPage() {
                       {day.completeness_ratio === null ? (
                         <Status kind="idle">Not compared</Status>
                       ) : day.completeness_ratio < threshold ? (
-                        <Status kind="warning">Warning</Status>
+                        <Status kind="warning">Under {percentTick(threshold)}</Status>
                       ) : (
-                        <Status kind="good">Passed</Status>
+                        <Status kind="good">{percentTick(threshold)} or more</Status>
                       )}
                     </td>
                   </tr>
@@ -389,7 +407,9 @@ export default async function SourceHealthPage() {
               />
               <SourceLine className="mt-2">
                 <code>gold.source_health</code> and <code>ops.ingest_manifest</code>, {int(sourceHealth.ingested.length)}{" "}
-                loaded hours. Bytes per event is the compressed size divided by the events of the same hours.
+                loaded hours. Bytes per event is the compressed size divided by the events of the same hours. The share
+                uses the baselines of this build over every loaded hour of the day; the check a run recorded compared
+                the hours that had a baseline at that time, so the two can differ.
               </SourceLine>
             </div>
           </div>

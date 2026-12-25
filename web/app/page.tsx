@@ -216,9 +216,12 @@ export default async function OverviewPage() {
             value={int(overview.totals.event_types)}
             label="event types seen"
             detail={
-              overview.by_event_type[0]
-                ? `${overview.by_event_type[0].event_type} leads with ${percent(overview.by_event_type[0].share)}`
-                : undefined
+              overview.by_event_type[0] ? (
+                <>
+                  {overview.by_event_type[0].event_type} leads with{" "}
+                  <span data-check="overview.lead_share">{percent(overview.by_event_type[0].share)}</span>
+                </>
+              ) : undefined
             }
             source={
               <>

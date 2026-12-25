@@ -44,8 +44,10 @@ class ObjectStore:
                 allow_bucket_creation=settings.env == "local",
                 allow_bucket_deletion=False,
                 # The SDK default gives up when no byte arrives for 3 seconds.
-                # Listing a whole bucket with a month of data can take longer
-                # on a small MinIO: seen once on the 25th day of the backfill.
+                # Listing a whole bucket with weeks of data can take longer on a
+                # small MinIO: it failed three task runs of the August 2025
+                # backfill (retention on the 14th, export_serving on the 25th
+                # and the 26th) before this was set.
                 request_timeout=60,
                 connect_timeout=10,
             )

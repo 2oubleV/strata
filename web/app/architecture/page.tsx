@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 
 import { PipelineDiagram } from "@/components/architecture/PipelineDiagram";
 import { PageHeader, Panel, Section, SourceLine, SubHeading } from "@/components/ui/Page";
-import { Note, Status, StatusIcon } from "@/components/ui/Status";
+import { Note, StatusIcon } from "@/components/ui/Status";
 import { getDataset } from "@/lib/data";
 import { referenceCoverage, sum } from "@/lib/derive";
 import {
@@ -12,21 +12,27 @@ import {
   decimal,
   instantLabel,
   int,
+  isWeekend,
+  megabytes,
+  monthLabel,
   percentAuto,
+  percentRecorded,
   percentTick,
   plural,
   seconds,
 } from "@/lib/format";
+import { checkRatio } from "@/lib/ratios";
 import packageJson from "@/package.json";
 
 export const metadata: Metadata = {
   title: "Architecture",
   description:
-    "How the Strata lakehouse is built: the pipeline from GH Archive to the exports, the decisions and their reasons, the measured numbers, what has never run, the limits, and what changes at 100 times the volume.",
+    "How the Strata lakehouse is built: the pipeline from GH Archive to the exports, what has run and what never has, the decisions and their reasons, the measured numbers, the limits, and what changes at 100 times the volume.",
 };
 
-// Recorded in docs/DECISIONS.md on 2026-12-24 (sections 6.5 and 6.6). These
-// are measurements of one machine on one day, quoted, not recomputed here.
+// Recorded in docs/DECISIONS.md on 2026-12-24 (sections 6.5 and 6.6): the
+// demo sample, and the estimate made for the reference window before it was
+// loaded. Measurements of one machine on one day, quoted, not recomputed here.
 const RECORDED = {
   on: "2026-12-24",
   machine: "macOS arm64, 11 cores, 18 GB; Spark 4.1.4 on the host, local[4], 3 GB driver",
@@ -38,6 +44,38 @@ const RECORDED = {
   downloadMbPerSecond: [6.5, 9.1] as const,
   silverMbPerSecond: [33.3, 59.7] as const,
   tempBytesPerLine: 266,
+};
+
+// The backfill of the reference window, run once on 2026-12-25 and recorded
+// in docs/DECISIONS.md section 6.6. Quoted, not recomputed here. Rows and
+// bytes are those of meta.json for the 30 days; task times are sums over the
+// successful run of each day in ops.pipeline_runs.
+const BACKFILL = {
+  on: "2026-12-25",
+  days: 30,
+  files: 720,
+  bronzeLines: 110_785_484,
+  bronzeBytes: 59_843_100_820,
+  silverRows: 110_785_456,
+  silverBytes: 3_939_755_129,
+  duplicates: 28,
+  eventsPerDay: [3_457_207, 3_823_371] as const,
+  // The whole lake at the end: the window and the two days of the demo.
+  lakeDays: 32,
+  storedBytes: 4_799_208_516,
+  // Of which: the 32 current files of silver.events, and six earlier versions
+  // of the three days loaded more than once, kept by snapshots for 24 hours
+  // (the bucket listed on 2026-12-25).
+  silverCurrentBytes: 3_955_412_542,
+  silverEarlierBytes: 816_070_322,
+  // Seconds inside the eight tasks, and inside the two heaviest ones.
+  taskSeconds: 8_100.6,
+  ingestSeconds: 5_363.8,
+  silverSeconds: 1_434.5,
+  // Seconds per day as the command timed them, Spark session start included.
+  commandSeconds: 8_347.7,
+  taskRuns: 281,
+  failedTaskRuns: 6,
 };
 
 // From .github/workflows/daily.yml (cron "15 5 * * *").
@@ -181,14 +219,6 @@ const VERSIONS: { component: string; version: string; why: string }[] = [
 
 const LIMITS: { title: string; text: string }[] = [
   {
-    title: "One hour of day has a baseline",
-    text: "The default mode samples the 15h UTC file once a day, so a day's completeness compares one file with one baseline. Sampling every hour exists as a flag and was not run.",
-  },
-  {
-    title: "The baseline period straddles two regimes",
-    text: "The median 15h file goes from 129.0 MB in May 2025 to 88.0 MB in June 2025, inside the baseline period. Months before June 2025 therefore sit around 120 to 150% of the baseline.",
-  },
-  {
     title: "November 2025 pull requests",
     text: "In the payload shape of that period a merge cannot be told from a plain close: the merged flag and the merged action are both absent.",
   },
@@ -220,7 +250,16 @@ const LIMITS: { title: string; text: string }[] = [
     title: "The Airflow UI was checked from the outside only",
     text: "The optional container starts within its memory limit and its health endpoint answers. Nobody logged in to look at the pages.",
   },
+  {
+    title: "Peak disk and memory of a full day are not known",
+    text: "They were not measured during the backfill. What is known: 30 days of 3.46 to 3.82 million events each went through with the 3 GB driver.",
+  },
+  {
+    title: "The public site was checked in one browser engine",
+    text: "Headless Chromium, at 375 and 1440 px, light and dark. Firefox, Safari and a touch device were not tried.",
+  },
 ];
+
 
 export default async function ArchitecturePage() {
   const { meta, pipeline, sourceHealth } = await getDataset();
@@ -248,50 +287,112 @@ export default async function ArchitecturePage() {
   const gzPerEvent = sourceHealth.ingested_days
     .map((day) => day.gz_bytes_per_event)
     .filter((value): value is number => value !== null);
-  const failedWarning = runs.flatMap((run) => run.dq).find((check) => !check.passed && check.severity === "warning");
+  // The most recent warning that failed, with the day its run loaded.
+  const warnedRun = runs.find((run) => run.dq.some((check) => !check.passed && check.severity === "warning"));
+  const failedWarning = warnedRun?.dq.find((check) => !check.passed && check.severity === "warning");
+  const failedRatio = failedWarning ? checkRatio(failedWarning) : null;
 
-  // 100 times the reference window, from the recorded measurements.
+  // What the baseline of this build rests on, and which loaded days of the
+  // baseline period sit under the threshold.
+  const { baseline, sample_hour_utc: sampleHour, warn_below_ratio: threshold } = sourceHealth;
+  const sampleBaseline = baseline.by_hour.find((hour) => hour.hour_utc === sampleHour);
+  const otherBaselines = baseline.by_hour.filter((hour) => hour.hour_utc !== sampleHour);
+  const otherSamples = otherBaselines.map((hour) => hour.samples);
+  const lowInPeriod = sourceHealth.ingested_days.filter(
+    (day) =>
+      day.day >= baseline.period.start &&
+      day.day <= baseline.period.end &&
+      day.hours === 24 &&
+      day.completeness_ratio !== null &&
+      day.completeness_ratio < threshold,
+  );
+  const lowWeekend = lowInPeriod.filter((day) => isWeekend(day.day));
+  const lowRatios = lowInPeriod.map((day) => day.completeness_ratio as number);
+
+  // The drop of June 2025, inside the baseline period (docs/DECISIONS.md
+  // section 5), with the figures of this build.
+  const beforeBreak = sourceHealth.monthly.find((month) => month.month === "2025-05" && month.median_file_bytes !== null);
+  const afterBreak = sourceHealth.monthly.find((month) => month.month === "2025-06" && month.median_file_bytes !== null);
+  const earlierMedians = sourceHealth.monthly
+    .filter((month) => month.month <= "2025-05")
+    .map((month) => month.median_ratio)
+    .filter((value): value is number => value !== null);
+
+  const limits: { title: string; text: string }[] = [
+    otherBaselines.length === 0
+      ? {
+          title: "One hour of day has a baseline",
+          text: `Only the ${sampleHour}h UTC file is sampled every day, so a day's completeness compares one file with one baseline. Sampling every hour of the whole period exists as a flag and was not run.`,
+        }
+      : {
+          title: "Most baselines rest on the loaded days themselves",
+          text: `The ${sampleHour}h UTC baseline is the median of ${int(sampleBaseline?.samples ?? 0)} files, one a day over the baseline period. The ${plural(otherBaselines.length, "other hour")} of day got a baseline only because loaded days fall inside that period: each is the median of ${rangeText(otherSamples, int)} files, the minimum being ${int(baseline.min_samples)}. For those hours the loaded days of the period are compared with their own median. Sampling every hour of the whole period exists as a flag and was not run.`,
+        },
+    ...(lowInPeriod.length > 0
+      ? [
+          {
+            title: "A quiet day reads like a damaged one",
+            text: `The baseline is a median per hour of day, with no day of the week in it. In this build ${plural(lowInPeriod.length, "full day")} loaded inside the baseline period ${lowInPeriod.length === 1 ? "sits" : "sit"} under the ${percentTick(threshold)} threshold (${rangeText(lowRatios, percentAuto)} of the baseline), ${lowWeekend.length === lowInPeriod.length ? (lowInPeriod.length === 1 ? "a Saturday or a Sunday" : "all of them Saturdays or Sundays") : `${int(lowWeekend.length)} of them Saturdays or Sundays`}. The check cannot tell a weekend from a source that publishes less.`,
+          },
+        ]
+      : []),
+    ...(beforeBreak && afterBreak && earlierMedians.length > 0
+      ? [
+          {
+            title: "The baseline period straddles two regimes",
+            text: `The median ${sampleHour}h file goes from ${megabytes(beforeBreak.median_file_bytes ?? 0)} in ${monthLabel(beforeBreak.month)} to ${megabytes(afterBreak.median_file_bytes ?? 0)} in ${monthLabel(afterBreak.month)}, inside the baseline period. The months up to ${monthLabel(beforeBreak.month)} therefore sit at ${rangeText(earlierMedians, percentAuto)} of the baseline.`,
+          },
+        ]
+      : []),
+    ...LIMITS,
+  ];
+
+  // 100 times the reference window, from what the backfill measured.
   const factor = 100;
-  const dayBytes = RECORDED.windowBytes / RECORDED.windowDays;
-  const dayEvents = dayBytes / RECORDED.gzBytesPerEvent;
+  const dayBytes = BACKFILL.bronzeBytes / BACKFILL.days;
+  const dayEvents = BACKFILL.silverRows / BACKFILL.days;
+  const dayLines = BACKFILL.bronzeLines / BACKFILL.days;
   const bigBytes = dayBytes * factor;
   const bigEvents = dayEvents * factor;
-  const bigMb = bigBytes / 1_000_000;
-  const bigSilver = bigEvents * RECORDED.silverBytesPerEvent;
+  const windowSilverPerEvent = BACKFILL.silverBytes / BACKFILL.silverRows;
+  const bigSilver = bigEvents * windowSilverPerEvent;
   const budgetHours = (storage.budget_bytes / bigSilver) * 24;
+  const windowMb = BACKFILL.bronzeBytes / 1_000_000;
+  const ingestRate = windowMb / BACKFILL.ingestSeconds;
+  const silverRate = windowMb / BACKFILL.silverSeconds;
 
   const scale: { what: string; today: string; then: string; change: string }[] = [
     {
       what: "Volume of a day",
       today: `${decimal(dayEvents / 1_000_000, 1)} million events, ${gigabytes(dayBytes)} compressed`,
       then: `${int(Math.round(bigEvents / 1_000_000))} million events, ${gigabytes(bigBytes, 0)} compressed`,
-      change: "The base of everything below: the reference window divided by its 30 days, times 100.",
+      change: `The base of everything below: the reference window as it was loaded, divided by its ${BACKFILL.days} days, times 100.`,
     },
     {
       what: "Download",
-      today: `${decimal(RECORDED.downloadMbPerSecond[0], 1)} to ${decimal(RECORDED.downloadMbPerSecond[1], 1)} MB/s on this connection`,
-      then: `${duration(bigMb / RECORDED.downloadMbPerSecond[1])} to ${duration(bigMb / RECORDED.downloadMbPerSecond[0])} for one day`,
+      today: `${decimal(ingestRate, 1)} MB/s through ingest_bronze over the backfill (${decimal(RECORDED.downloadMbPerSecond[0], 1)} to ${decimal(RECORDED.downloadMbPerSecond[1], 1)} on the demo sample)`,
+      then: `${duration((BACKFILL.ingestSeconds / BACKFILL.days) * factor)} for one day at the rate of the backfill`,
       change:
         "One machine on one connection no longer loads a day in a comfortable part of a day. Ingestion has to run next to the object store and in parallel. The rate did not rise between 2 and 8 streams here, so the connection was the limit, not the code.",
     },
     {
       what: "Bronze to silver",
-      today: `${decimal(RECORDED.silverMbPerSecond[0], 1)} to ${decimal(RECORDED.silverMbPerSecond[1], 1)} MB/s of compressed input on four cores`,
-      then: `${duration(bigMb / RECORDED.silverMbPerSecond[1])} to ${duration(bigMb / RECORDED.silverMbPerSecond[0])} for one day on the same four cores`,
+      today: `${decimal(silverRate, 1)} MB/s of compressed input on four cores over the backfill (${decimal(RECORDED.silverMbPerSecond[0], 1)} to ${decimal(RECORDED.silverMbPerSecond[1], 1)} on the benchmark)`,
+      then: `${duration((BACKFILL.silverSeconds / BACKFILL.days) * factor)} for one day on the same four cores`,
       change:
         "Still the same Spark job, on a cluster instead of local[4]: the master is already a setting. The decision to read a local copy of the raw files has to be reversed, because a day no longer belongs on one work disk: Spark would read bronze from the object store.",
     },
     {
       what: "Temporary space of the deduplication",
-      today: `${int(RECORDED.tempBytesPerLine)} bytes per line read (353 MB for 1.3 million lines)`,
-      then: `about ${gigabytes(bigEvents * RECORDED.tempBytesPerLine, 0)} of shuffle space for one day`,
+      today: `${int(RECORDED.tempBytesPerLine)} bytes per line read on the benchmark (353 MB for 1.3 million lines)`,
+      then: `about ${gigabytes(dayLines * factor * RECORDED.tempBytesPerLine, 0)} of shuffle space for one day`,
       change:
-        "Deduplication is a window over the event ids of a whole day. It becomes the largest consumer of temporary disk and has to be planned for; its memory use on a full 2025 day was never observed.",
+        "Deduplication is a window over the event ids of a whole day. It becomes the largest consumer of temporary disk and has to be planned for. Its peak disk and memory use on a real day were not measured during the backfill.",
     },
     {
       what: "Size of silver",
-      today: `${decimal(RECORDED.silverBytesPerEvent, 1)} bytes per event, one Parquet file per day`,
-      then: `${gigabytes(bigSilver)} per day, ${gigabytes(bigSilver * RECORDED.windowDays, 0)} for 30 days`,
+      today: `${decimal(windowSilverPerEvent, 1)} bytes per event over the window, one Parquet file per day`,
+      then: `${gigabytes(bigSilver)} per day, ${gigabytes(bigSilver * BACKFILL.days, 0)} for ${BACKFILL.days} days`,
       change: `The ${bytes(storage.budget_bytes)} budget would hold about ${int(Math.round(budgetHours))} hours of data, so dropping the oldest days stops being a retention policy and storage becomes a real bill. A day needs many files of a target size and a sort order, which is not tuned today.`,
     },
     {
@@ -322,30 +423,33 @@ export default async function ArchitecturePage() {
     },
   ];
 
+  const hasRun: { title: string; text: string }[] = [
+    {
+      title: "The pipeline, locally",
+      text: `The demo sample on ${dayLabel(RECORDED.on)}, then the ${BACKFILL.days} days of the reference window (${windowLabel}) on ${dayLabel(BACKFILL.on)}: Spark on the host, the object store and the catalog in Docker. Six task runs failed during the backfill and their days were run again; the detail is under the measured numbers.`,
+    },
+    {
+      title: "The continuous integration workflow",
+      text: `ci.yml ran twice on GitHub Actions on ${dayLabel(BACKFILL.on)} and both runs passed. In the first, the pipeline job (setup, lint, tests) took 125 s and the dashboard job (lint, typecheck, unit tests, build) 38 s.`,
+    },
+    {
+      title: "This site, deployed",
+      text: "The public site (strata-lakehouse.vercel.app) is built by Vercel from the GitHub repository at every push to the main branch; the build observed took 35 s. STRATA_DATA_URL is not set there, so the pages come from the copy of the exports committed with the code. On that host the four pages were loaded in headless Chromium at 375 and 1440 px, light and dark, with no console message and no horizontal overflow.",
+    },
+  ];
+
   const neverRun: { title: string; text: string }[] = [
     {
       title: "Cloudflare R2 and R2 Data Catalog",
       text: "The r2 configuration path follows Cloudflare's PySpark example. There is no account: it was never executed.",
     },
     {
-      title: "GitHub Actions",
-      text: `Both workflows are written and neither has run. The daily one (${CRON}) does nothing until the repository variable STRATA_ENABLED is true. The action versions are the current major tags; their inputs were not exercised.`,
+      title: "The daily workflow",
+      text: `daily.yml (${CRON}) has never run. It does nothing until the repository variable STRATA_ENABLED is true, and it is written for R2.`,
     },
-    ...(backfillDone
-      ? []
-      : [
-          {
-            title: `The backfill of the reference window, ${windowLabel}`,
-            text: `${reference.loaded} of its ${reference.total} days are loaded. Its size, duration and disk use below are estimates built on two hours of one day and on a benchmark made of copies. A full day at 2025 volume has never been processed end to end.`,
-          },
-        ]),
     {
       title: "Publishing the exports online",
-      text: "Writing exports to a public R2 prefix is not implemented. The pipeline writes them to a local directory, and this site is built from a copy of it.",
-    },
-    {
-      title: "A deployment of this site",
-      text: "The dashboard has only been built and served on a local machine.",
+      text: "Writing exports to a public R2 prefix is not implemented. The pipeline writes them to a local directory, and a copy is committed with the code. Reading them from a URL (STRATA_DATA_URL) was tried against a local static server only.",
     },
   ];
 
@@ -465,7 +569,8 @@ export default async function ArchitecturePage() {
             <h3 className="font-semibold">A contract, checked</h3>
             <p className="mt-1 text-ink-2">
               Every file is validated against a schema when it is loaded. If the pipeline changes a key or a type, the
-              build fails with the name of the file and of the key, instead of drawing a wrong chart.
+              build fails with the name of the file and of the key, instead of drawing a wrong chart. A percentage is
+              divided again from the two counts of the file, so it is rounded once, when it is printed.
             </p>
           </div>
         </div>
@@ -474,10 +579,27 @@ export default async function ArchitecturePage() {
       <Section
         id="never-run"
         rule
-        title="What has never run"
+        title="What has run, and what never has"
         intro="Said plainly, because a diagram makes everything look finished."
       >
-        <ul className="grid grid-cols-1 gap-x-10 gap-y-5 lg:grid-cols-2">
+        <SubHeading>Has run</SubHeading>
+        <ul className="mt-4 grid grid-cols-1 gap-x-10 gap-y-5 lg:grid-cols-2">
+          {hasRun.map((item) => (
+            <li key={item.title} className="flex max-w-[64ch] items-start gap-2.5 text-body">
+              <span className="mt-[3px] shrink-0">
+                <StatusIcon kind="good" />
+                <span className="sr-only">Has run: </span>
+              </span>
+              <span>
+                <span className="font-semibold">{item.title}.</span> <span className="text-ink-2">{item.text}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+        <div className="mt-10">
+          <SubHeading>Has never run</SubHeading>
+        </div>
+        <ul className="mt-4 grid grid-cols-1 gap-x-10 gap-y-5 lg:grid-cols-2">
           {neverRun.map((item) => (
             <li key={item.title} className="flex max-w-[64ch] items-start gap-2.5 text-body">
               <span className="mt-[3px] shrink-0">
@@ -491,8 +613,7 @@ export default async function ArchitecturePage() {
           ))}
         </ul>
         <SourceLine className="mt-4">
-          <code>docs/DECISIONS.md</code> section 8; <code>meta.json</code>, keys <code>reference_window</code> and{" "}
-          <code>days_present</code>
+          <code>docs/DECISIONS.md</code> sections 2, 6.6 and 8, as recorded on {dayLabel(BACKFILL.on)}
         </SourceLine>
       </Section>
 
@@ -519,13 +640,19 @@ export default async function ArchitecturePage() {
             </div>
           ))}
         </div>
-        {failedWarning ? (
+        {failedWarning && warnedRun ? (
           <div className="mt-8">
             <Note kind="warning">
-              The warning described above is live in this build: <code>{failedWarning.check_name}</code> observed{" "}
-              {failedWarning.observed === null ? "no value" : percentAuto(failedWarning.observed)} where at least{" "}
-              {failedWarning.expected === null ? "a threshold" : percentTick(failedWarning.expected)} was expected, and
-              the run finished.
+              The warning described above is live in this build: {int(pipeline.dq_summary.failed_warning)} of the{" "}
+              {int(pipeline.dq_summary.results)} check results recorded are warnings that failed. The most recent is on
+              the run that loaded {dayLabel(warnedRun.day)}: <code>{failedWarning.check_name}</code> observed{" "}
+              {failedRatio === null
+                ? "no value"
+                : failedRatio.fromCounts
+                  ? percentAuto(failedRatio.value)
+                  : percentRecorded(failedRatio.value)}{" "}
+              where at least {failedWarning.expected === null ? "a threshold" : percentTick(failedWarning.expected)} was
+              expected, and the run finished.
             </Note>
           </div>
         ) : null}
@@ -660,85 +787,130 @@ export default async function ArchitecturePage() {
           </div>
         </div>
 
-        {backfillDone ? null : (
-          <div className="mt-10">
-            <SubHeading>Estimate for the reference window, {windowLabel}</SubHeading>
-            <p className="mt-2 max-w-[72ch] text-body text-ink-2">
-              Not run. The size at the source is measured; everything else is that size multiplied by ratios taken
-              from two afternoon hours of one day.
-            </p>
-            <div className="mt-3 overflow-x-auto rounded-panel bg-surface ring-1 ring-ring">
-              <table className="data-table">
-                <caption className="sr-only">Estimate for the 30 day backfill</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Quantity</th>
-                    <th scope="col" className="num">
-                      Value
-                    </th>
-                    <th scope="col">Basis</th>
-                    <th scope="col">Kind</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td>Compressed size at the source</td>
-                    <td className="num">{gigabytes(RECORDED.windowBytes)}</td>
-                    <td className="min-w-[30ch]">
-                      {int(RECORDED.windowFiles)} HEAD requests, {int(RECORDED.windowFiles)} files, none missing
-                    </td>
-                    <td>
-                      <Status kind="good">Measured</Status>
-                    </td>
-                  </tr>
-                  <tr>
-                    <td>Events</td>
-                    <td className="num">about {int(Math.round(RECORDED.windowBytes / RECORDED.gzBytesPerEvent / 1_000_000))} million</td>
-                    <td>{decimal(RECORDED.gzBytesPerEvent, 1)} compressed bytes per event</td>
-                    <td>
-                      <Status kind="idle">Estimate</Status>
-                    </td>
-                  </tr>
-                  <tr>
-                    <td>Silver at the end</td>
-                    <td className="num">about 3.5 GB</td>
-                    <td>
-                      {decimal(RECORDED.silverBytesPerEvent, 2)} silver bytes per event: 43% of the{" "}
-                      {bytes(storage.budget_bytes)} budget
-                    </td>
-                    <td>
-                      <Status kind="idle">Estimate</Status>
-                    </td>
-                  </tr>
-                  <tr>
-                    <td>Duration</td>
-                    <td className="num">about 2 h 20 to 3 h 50</td>
-                    <td>the download dominates and depends on the network</td>
-                    <td>
-                      <Status kind="idle">Estimate</Status>
-                    </td>
-                  </tr>
-                  <tr>
-                    <td>Peak disk on the machine</td>
-                    <td className="num">about 12 to 15 GB</td>
-                    <td>lake, bronze of the day, local copy, MinIO trash, Spark temp space</td>
-                    <td>
-                      <Status kind="idle">Estimate</Status>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <SourceLine className="mt-2">
-              <code>docs/DECISIONS.md</code> section 6.6, measured and computed on {dayLabel(RECORDED.on)}
-            </SourceLine>
+        <div className="mt-10">
+          <SubHeading>The reference window, {windowLabel}: estimated, then measured</SubHeading>
+          <p className="mt-2 max-w-[72ch] text-body text-ink-2">
+            The {BACKFILL.days} days were estimated on {dayLabel(RECORDED.on)} from two afternoon hours of one day, then
+            loaded on {dayLabel(BACKFILL.on)} by one command against the local stack.{" "}
+            {backfillDone
+              ? "The exports of this build hold them."
+              : `The exports of this build hold ${reference.loaded} of the ${reference.total} days.`}
+          </p>
+          <div className="mt-3 overflow-x-auto rounded-panel bg-surface ring-1 ring-ring" tabIndex={0} role="region" aria-label="The reference window, estimated then measured">
+            <table className="data-table">
+              <caption className="sr-only">The 30 day backfill: what was estimated and what was measured</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Quantity</th>
+                  <th scope="col" className="num">
+                    Estimated
+                  </th>
+                  <th scope="col" className="num">
+                    Measured
+                  </th>
+                  <th scope="col">How</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="min-w-[18ch]">Compressed size of the {int(BACKFILL.files)} hourly files</td>
+                  <td className="num">{gigabytes(RECORDED.windowBytes)}</td>
+                  <td className="num">{gigabytes(BACKFILL.bronzeBytes)}</td>
+                  <td className="min-w-[34ch] text-ink-2">
+                    {int(RECORDED.windowFiles)} HEAD requests beforehand; the {int(BACKFILL.bronzeBytes)} bytes written to
+                    bronze are their total, to the byte
+                  </td>
+                </tr>
+                <tr>
+                  <td>Events</td>
+                  <td className="num">
+                    about {int(Math.round(RECORDED.windowBytes / RECORDED.gzBytesPerEvent / 1_000_000))} million
+                  </td>
+                  <td className="num">{int(BACKFILL.silverRows)}</td>
+                  <td className="text-ink-2">
+                    {int(BACKFILL.bronzeLines)} lines read, {int(BACKFILL.duplicates)} duplicates removed, none
+                    quarantined; every day reconciles
+                  </td>
+                </tr>
+                <tr>
+                  <td>Silver</td>
+                  <td className="num">about 3.5 GB</td>
+                  <td className="num">{gigabytes(BACKFILL.silverBytes, 2)}</td>
+                  <td className="text-ink-2">
+                    {decimal(RECORDED.silverBytesPerEvent, 2)} bytes per event assumed, {decimal(windowSilverPerEvent, 2)}{" "}
+                    measured
+                  </td>
+                </tr>
+                <tr>
+                  <td>Stored at the end</td>
+                  <td className="num">about 3.5 GB, 43%</td>
+                  <td className="num">
+                    {gigabytes(BACKFILL.storedBytes, 2)}, {percentAuto(BACKFILL.storedBytes / storage.budget_bytes)}
+                  </td>
+                  <td className="text-ink-2">
+                    the whole lake of {BACKFILL.lakeDays} days against the {bytes(storage.budget_bytes)} budget, raw files
+                    purged: {gigabytes(BACKFILL.silverCurrentBytes, 2)} of current silver files,{" "}
+                    {gigabytes(BACKFILL.silverEarlierBytes, 2)} of earlier versions of the three days loaded more than
+                    once, which the snapshots keep for 24 hours, and 28 MB of metadata and small tables
+                  </td>
+                </tr>
+                <tr>
+                  <td>Duration</td>
+                  <td className="num">2 h 20 to 3 h 50</td>
+                  <td className="num">{duration(BACKFILL.taskSeconds)}</td>
+                  <td className="text-ink-2">
+                    inside the eight tasks, over the successful run of each day; {duration(BACKFILL.commandSeconds)} as the
+                    command timed those runs
+                  </td>
+                </tr>
+                <tr>
+                  <td>Peak disk on the machine</td>
+                  <td className="num">12 to 15 GB</td>
+                  <td className="num">not measured</td>
+                  <td className="text-ink-2">lake, raw files of the day, local copy, MinIO trash, Spark temp space</td>
+                </tr>
+                <tr>
+                  <td>Peak memory</td>
+                  <td className="num">not estimated</td>
+                  <td className="num">not measured</td>
+                  <td className="text-ink-2">
+                    {BACKFILL.days} days of {decimal(BACKFILL.eventsPerDay[0] / 1_000_000, 2)} to{" "}
+                    {decimal(BACKFILL.eventsPerDay[1] / 1_000_000, 2)} million events went through with the 3 GB driver
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
-        )}
+          <SourceLine className="mt-2">
+            <code>docs/DECISIONS.md</code> section 6.6; <code>meta.json</code> and <code>ops.pipeline_runs</code> as
+            exported on {dayLabel(BACKFILL.on)}
+          </SourceLine>
+          <div className="mt-5 space-y-4">
+            <p className="max-w-[72ch] text-body text-ink-2">
+              Where the time went: <code>ingest_bronze</code> (download, verify, upload) took{" "}
+              {decimal(BACKFILL.ingestSeconds / 60, 1)} of the {int(Math.round(BACKFILL.taskSeconds / 60))} minutes,{" "}
+              <code>bronze_to_silver</code> {decimal(BACKFILL.silverSeconds / 60, 1)}. The command started at 02:42 and
+              ended at 20:12 local time, which measures nothing: the laptop slept, lid closed, from about 03:55 to
+              18:56.
+            </p>
+            <Note kind="warning">
+              Of the {int(BACKFILL.taskRuns)} task runs of the backfill, {int(BACKFILL.failedTaskRuns)} failed, and
+              each day concerned was run again by the same command until it reconciled. Three were the DuckDB cross-check
+              on {dayLabel("2025-08-14")}: the object store answered HTTP 403 with <code>RequestTimeTooSkewed</code>{" "}
+              when DuckDB read the metadata file of a table, after Spark had read and written the same tables in the same
+              runs. The laptop was asleep and waking for seconds at a time, and the Docker clock was measured 571 s
+              behind the host at one point. Three were a listing of the whole bucket that timed out after 3 seconds,
+              the default of the AWS SDK behind pyarrow: once in <code>retention</code> on{" "}
+              {dayLabel("2025-08-14")}, twice in <code>export_serving</code> on {dayLabel("2025-08-25")} and{" "}
+              {dayLabel("2025-08-26")}. The timeout is now 60 seconds, and the last five days ran without a failure.
+            </Note>
+          </div>
+        </div>
       </Section>
 
       <Section id="limits" title="Limits" intro="Known gaps and fragile spots, as the build recorded them.">
         <dl className="grid grid-cols-1 gap-x-10 gap-y-5 lg:grid-cols-2">
-          {LIMITS.map((item) => (
+          {limits.map((item) => (
             <div key={item.title} className="max-w-[64ch]">
               <dt className="text-body font-semibold">{item.title}</dt>
               <dd className="m-0 mt-1 text-body text-ink-2">{item.text}</dd>
@@ -746,7 +918,8 @@ export default async function ArchitecturePage() {
           ))}
         </dl>
         <SourceLine className="mt-4">
-          <code>docs/DECISIONS.md</code> sections 2, 5 and 8
+          <code>docs/DECISIONS.md</code> sections 2, 5 and 8; <code>source_health.json</code>, keys{" "}
+          <code>baseline.by_hour</code> and <code>ingested</code>
         </SourceLine>
       </Section>
 
@@ -758,12 +931,12 @@ export default async function ArchitecturePage() {
         <div className="overflow-x-auto rounded-panel bg-surface ring-1 ring-ring" tabIndex={0} role="region" aria-label={`What changes at ${factor} times the volume`}>
           <table className="data-table">
             <caption className="sr-only">
-              Measured figures, the same at {factor} times the volume of the reference window, and the consequence
+              What was measured, the same at {factor} times the volume of the reference window, and the consequence
             </caption>
             <thead>
               <tr>
                 <th scope="col">Dimension</th>
-                <th scope="col">Measured or estimated today</th>
+                <th scope="col">Measured</th>
                 <th scope="col">At {factor} times</th>
                 <th scope="col">What changes</th>
               </tr>
@@ -781,9 +954,9 @@ export default async function ArchitecturePage() {
           </table>
         </div>
         <SourceLine className="mt-2">
-          Computed from <code>docs/DECISIONS.md</code> sections 6.5 and 6.6: {gigabytes(RECORDED.windowBytes)} compressed
-          over {RECORDED.windowDays} days, {decimal(RECORDED.gzBytesPerEvent, 1)} compressed bytes and{" "}
-          {decimal(RECORDED.silverBytesPerEvent, 2)} silver bytes per event. An extrapolation, not a benchmark.
+          Computed from <code>docs/DECISIONS.md</code> sections 6.5 and 6.6: {gigabytes(BACKFILL.bronzeBytes)} compressed
+          and {decimal(BACKFILL.silverRows / 1_000_000, 1)} million events over {BACKFILL.days} days,{" "}
+          {decimal(windowSilverPerEvent, 2)} silver bytes per event. An extrapolation, not a benchmark.
         </SourceLine>
       </Section>
 

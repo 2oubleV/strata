@@ -6,6 +6,10 @@
 // shares no code with the site, so a formatting or wiring mistake on either
 // side shows up as a difference.
 //
+// Percentages are computed here from the two counts they are made of, never
+// from the ratios the files carry rounded to four decimals: a page that
+// formatted one of those would round twice, and this check would show it.
+//
 //   pnpm build && pnpm check-numbers
 //
 // Options:
@@ -63,6 +67,20 @@ async function main() {
     ["meta.json", "overview.json", "pr_flow.json", "source_health.json", "pipeline.json"].map(load),
   );
 
+  // Ratios from the counts (see the note at the top of this file).
+  const ratio = (part, whole) => (whole > 0 ? part / whole : null);
+  const total = (values) => values.reduce((sum, value) => sum + value, 0);
+  const baselineOfHour = new Map(sourceHealth.baseline.by_hour.map((hour) => [hour.hour_utc, hour.baseline_bytes]));
+  const lastPoint = [...sourceHealth.series].sort((a, b) => a.hour.localeCompare(b.hour)).at(-1);
+  const latestRatio = lastPoint
+    ? ratio(lastPoint.file_bytes, baselineOfHour.get(Number(lastPoint.hour.slice(11, 13))) ?? 0)
+    : null;
+  const dayRatio = (day) => {
+    const hours = sourceHealth.ingested.filter((hour) => hour.hour.startsWith(day) && hour.baseline_bytes !== null);
+    return ratio(total(hours.map((hour) => hour.file_bytes)), total(hours.map((hour) => hour.baseline_bytes)));
+  };
+  const leading = overview.by_event_type[0];
+
   const fewDays = meta.days_present.length <= 7;
   const fewRuns = pipeline.runs.length <= 7;
   const people = prFlow.totals.find((row) => !row.is_bot);
@@ -74,13 +92,14 @@ async function main() {
     ["/", "strip.bronze", `${grouped(meta.row_counts.bronze_lines)} lines`, "equals", "meta.row_counts.bronze_lines"],
     ["/", "strip.silver", `${grouped(meta.row_counts.silver_events)} rows`, "equals", "meta.row_counts.silver_events"],
     ["/", "strip.generated", utcMinute(meta.generated_at), "equals", "meta.generated_at"],
-    ["/", "hero.latest_ratio", pctAuto(sourceHealth.summary.latest_ratio), "equals", "source_health.summary.latest_ratio"],
+    ["/", "hero.latest_ratio", pctAuto(latestRatio), "equals", "source_health: latest file_bytes / baseline_bytes of its hour"],
     ["/", "overview.events", grouped(overview.totals.events), "equals", "overview.totals.events"],
-    ["/", "overview.bot_share", pct(overview.totals.bot_share, 1), "equals", "overview.totals.bot_share"],
+    ["/", "overview.bot_share", pct(ratio(overview.totals.bot_events, overview.totals.events), 1), "equals", "overview.totals.bot_events / events"],
+    ["/", "overview.lead_share", pct(ratio(leading.events, overview.totals.events), 1), "equals", `overview: ${leading.event_type} events / totals.events`],
     ["/", "overview.prs_opened", grouped(overview.totals.prs_opened), "equals", "overview.totals.prs_opened"],
     ["/", "overview.event_types", grouped(overview.totals.event_types), "equals", "overview.totals.event_types"],
-    ["/", "prs.merge_rate.people", pct(people.merge_rate, 1), "equals", "pr_flow.totals[people].merge_rate"],
-    ["/source-health", "health.latest_ratio", pctAuto(sourceHealth.summary.latest_ratio), "equals", "source_health.summary.latest_ratio"],
+    ["/", "prs.merge_rate.people", pct(ratio(people.prs_merged, people.prs_merged + people.prs_closed), 1), "equals", "pr_flow.totals[people]: prs_merged / (prs_merged + prs_closed)"],
+    ["/source-health", "health.latest_ratio", pctAuto(latestRatio), "equals", "source_health: latest file_bytes / baseline_bytes of its hour"],
     ["/source-health", "health.hours_sampled", grouped(sourceHealth.summary.hours_sampled), "equals", "source_health.summary.hours_sampled"],
     ["/source-health", "health.hours_missing", grouped(sourceHealth.summary.hours_missing), "equals", "source_health.summary.hours_missing"],
     ...sourceHealth.baseline.by_hour.map((hour) => [
@@ -106,7 +125,9 @@ async function main() {
   ];
 
   if (failing) {
-    checks.push(["/pipeline", "quality.failing_observed", String(failing.observed), "equals", "first failed check, observed"]);
+    // A recorded value is shown with every decimal it has, never rounded again.
+    const recorded = failing.observed === null ? "not known" : failing.observed.toLocaleString("en-US", { maximumFractionDigits: 10 });
+    checks.push(["/pipeline", "quality.failing_observed", recorded, "equals", "first failed check, observed as recorded"]);
   }
 
   // Per day figures are drawn as labels only while the days fit in rows.
@@ -115,9 +136,9 @@ async function main() {
       checks.push(["/", `events.${day.day}`, grouped(day.events), "equals", `overview.by_day[${day.day}].events`]);
     }
     for (const day of sourceHealth.ingested_days) {
-      if (day.completeness_ratio === null) continue;
-      const expected = pctAuto(day.completeness_ratio);
-      checks.push(["/source-health", `health.day_ratio.${day.day}`, expected, "equals", `source_health.ingested_days[${day.day}].completeness_ratio`]);
+      if (dayRatio(day.day) === null) continue;
+      const expected = pctAuto(dayRatio(day.day));
+      checks.push(["/source-health", `health.day_ratio.${day.day}`, expected, "equals", `source_health.ingested[${day.day}]: file_bytes / baseline_bytes`]);
     }
     for (const day of meta.days) {
       checks.push(["/pipeline", `layers.day_bronze.${day.day}`, grouped(day.bronze_lines), "equals", `meta.days[${day.day}].bronze_lines`]);
@@ -130,8 +151,8 @@ async function main() {
     const alone =
       (index === 0 || gap(sortedDays[index - 1].day, day.day) > 45) &&
       (index === sortedDays.length - 1 || gap(day.day, sortedDays[index + 1].day) > 45);
-    if (alone && day.completeness_ratio !== null) {
-      checks.push(["/", `collapse.mark.${day.day}`, pctAuto(day.completeness_ratio), "ends", `source_health.ingested_days[${day.day}].completeness_ratio`]);
+    if (alone && dayRatio(day.day) !== null) {
+      checks.push(["/", `collapse.mark.${day.day}`, pctAuto(dayRatio(day.day)), "ends", `source_health.ingested[${day.day}]: file_bytes / baseline_bytes`]);
     }
   });
   if (fewRuns) {

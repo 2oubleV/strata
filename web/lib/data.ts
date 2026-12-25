@@ -9,6 +9,10 @@
 // Every file is validated against its schema (lib/schemas.ts). A contract
 // break throws with the file and the paths that are wrong, which fails the
 // build, or keeps the previous pages when it happens during a refresh.
+//
+// The ratios the files carry rounded to four decimals are then replaced by
+// the same ratios taken from the counts (lib/ratios.ts), so a page rounds a
+// percentage once, never twice.
 
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -16,6 +20,7 @@ import path from "node:path";
 import { cacheLife } from "next/cache";
 import type { z } from "zod";
 
+import { exactRatios } from "./ratios";
 import { EXPORT_FILES, exportSchemas, type Dataset, type ExportFile } from "./schemas";
 
 export class ExportContractError extends Error {
@@ -142,7 +147,7 @@ async function loadAll(base: string | null): Promise<Dataset> {
     pipeline: byFile["pipeline.json"],
   };
   crossCheck(dataset, origin);
-  return dataset;
+  return exactRatios(dataset);
 }
 
 // One cached entry for the whole dataset: the eight files are read together,

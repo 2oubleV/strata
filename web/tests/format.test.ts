@@ -10,11 +10,13 @@ import {
   decimal,
   instantLabel,
   int,
+  isWeekend,
   percent,
   percentAuto,
   percentTick,
   plural,
   seconds,
+  weekdayName,
 } from "../lib/format.ts";
 
 const plain = (text: string) => text.replace(/\u00a0/g, " ");
@@ -72,4 +74,12 @@ test("dates are written in UTC, whatever the machine", () => {
 test("plurals", () => {
   assert.equal(plain(plural(1, "day")), "1 day");
   assert.equal(plain(plural(32, "day")), "32 days");
+});
+
+test("the day of the week of a UTC day", () => {
+  assert.equal(weekdayName("2025-08-30"), "Saturday");
+  assert.equal(weekdayName("2025-08-03"), "Sunday");
+  assert.equal(weekdayName("2026-12-21"), "Monday");
+  assert.equal(isWeekend("2025-08-30"), true);
+  assert.equal(isWeekend("2026-12-21"), false);
 });

@@ -65,6 +65,13 @@ export function percentAuto(fraction: number): string {
   return percent(fraction, digits);
 }
 
+// A fraction that was recorded already rounded (the observed value of a
+// check, kept to four decimals) as a percentage with every decimal it has:
+// 0.7295 gives "72.95%". Nothing is rounded a second time.
+export function percentRecorded(fraction: number): string {
+  return `${shift(fraction, 2).toLocaleString("en-US", { maximumFractionDigits: 10 })}%`;
+}
+
 // For axis ticks and thresholds: a whole percentage loses its decimals
 // (80%, not 80.0%), anything else reads as percentAuto.
 export function percentTick(fraction: number): string {
@@ -118,6 +125,18 @@ export function dayToUtc(day: string): number {
 export function dayLabel(day: string): string {
   const { year, month, date } = parseDay(day);
   return `${date}${NBSP}${MONTHS[month - 1]}${NBSP}${year}`;
+}
+
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+
+// "Saturday", for a UTC day such as "2025-08-30".
+export function weekdayName(day: string): (typeof WEEKDAYS)[number] {
+  return WEEKDAYS[new Date(`${day}T00:00:00Z`).getUTCDay()];
+}
+
+export function isWeekend(day: string): boolean {
+  const name = weekdayName(day);
+  return name === "Saturday" || name === "Sunday";
 }
 
 // "10 Sep"

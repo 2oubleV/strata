@@ -17,9 +17,11 @@ import {
   instantDay,
   instantLabel,
   int,
+  isWeekend,
   percentAuto,
   plural,
   seconds,
+  weekdayName,
 } from "@/lib/format";
 import type { DqResult, PipelineRun } from "@/lib/schemas";
 import { CHECK_INFO, OTHER_COLOR, SERIES_COLORS, TASK_INFO, TASK_ORDER } from "@/lib/site";
@@ -33,15 +35,14 @@ export const metadata: Metadata = {
 const ROWS_UP_TO = 7;
 const MATRIX_RUNS = 8;
 
-// A number of a check as the file gives it: whole numbers grouped, small
-// fractions with the digits they need.
+// A number of a check as the file gives it: whole numbers grouped, and a
+// fraction with every decimal the pipeline recorded (0.7295 stays 0.7295).
+// The run compared that recorded value with the threshold, so it is not
+// rounded again here.
 function plain(value: number | null): string {
   if (value === null) return "not known";
   if (Number.isInteger(value)) return int(value);
-  const abs = Math.abs(value);
-  if (abs >= 1) return decimal(value, 2).replace(/\.?0+$/, "");
-  const digits = Math.min(10, Math.ceil(-Math.log10(abs)) + 2);
-  return value.toFixed(digits).replace(/0+$/, "").replace(/\.$/, "");
+  return value.toLocaleString("en-US", { maximumFractionDigits: 10 });
 }
 
 const COMPARISON: Record<DqResult["comparison"], string> = {
@@ -71,8 +72,16 @@ function failedCriticals(run: PipelineRun): DqResult[] {
   return run.dq.filter((check) => !check.passed && check.severity === "critical");
 }
 
+// How many of the eight tasks of the chain a run recorded. The export calls a
+// run a success when every recorded task succeeded, so a run that stopped
+// after its first task without recording a failure reads "success" there:
+// the table says how many tasks it recorded instead.
+function chainTasksRecorded(run: PipelineRun): number {
+  return TASK_ORDER.filter((task) => run.tasks.some((item) => item.task === task)).length;
+}
+
 export default async function PipelinePage() {
-  const { meta, pipeline } = await getDataset();
+  const { meta, pipeline, sourceHealth } = await getDataset();
   const { storage, dq_summary: dq, runs } = pipeline;
   const latest = runs[0] ?? null;
   const counts = meta.row_counts;
@@ -133,6 +142,24 @@ export default async function PipelinePage() {
   );
   const failingNames = [...new Set(failing.map((item) => item.check.check_name))];
   const latestFailure = failing[0] ?? null;
+  // Per failing check: its runs, the days they loaded, and whether the most
+  // recent run of each of those days passed it (runs are newest first).
+  const failingGroups = failingNames.map((name) => {
+    const items = failing.filter((item) => item.check.check_name === name);
+    const days = [...new Set(items.map((item) => item.run.day))].sort();
+    const recovered = days.every((day) => {
+      const lastRun = runs.find((run) => run.day === day);
+      return lastRun?.dq.find((check) => check.check_name === name)?.passed === true;
+    });
+    return { name, items, days, recovered, severity: items[0].check.severity };
+  });
+  const openCritical = failingGroups.some((group) => group.severity === "critical" && !group.recovered);
+  const failedInAll = dq.failed_critical + dq.failed_warning;
+  // A completeness warning means two different things: a day inside the
+  // period the baseline is computed from cannot be the source shrinking.
+  const baselinePeriod = sourceHealth.baseline.period;
+  const failureInBaselinePeriod =
+    latestFailure !== null && latestFailure.run.day >= baselinePeriod.start && latestFailure.run.day <= baselinePeriod.end;
   // A matrix of checks by runs stays readable for a handful of runs.
   const matrixRuns = runs.slice(0, MATRIX_RUNS);
   const failingDays = [...new Set(failing.map((item) => item.run.day))].sort();
@@ -273,6 +300,10 @@ export default async function PipelinePage() {
                         <td>
                           {run.status !== "success" || criticals > 0 ? (
                             <Status kind="critical">Failed</Status>
+                          ) : chainTasksRecorded(run) < TASK_ORDER.length ? (
+                            <Status kind="partial">
+                              {chainTasksRecorded(run)} of {TASK_ORDER.length} tasks recorded
+                            </Status>
                           ) : warnings > 0 ? (
                             <Status kind="warning">
                               Success, {warnings} {warnings === 1 ? "warning" : "warnings"}
@@ -542,7 +573,10 @@ export default async function PipelinePage() {
           <div className="mb-8 rounded-panel bg-surface p-5 ring-1 ring-ring sm:p-6">
             <p className="text-lead font-semibold">
               <span className="mr-2 inline-block align-[-2px]">
-                <StatusIcon kind={latestFailure.check.severity === "critical" ? "critical" : "warning"} size={18} />
+                <StatusIcon
+                  kind={latestFailure.check.severity === "critical" || openCritical ? "critical" : "warning"}
+                  size={18}
+                />
               </span>
               {failingNames.length === 1 ? (
                 <>
@@ -552,10 +586,28 @@ export default async function PipelinePage() {
                     : `fails for ${failingDays.length} of the ${plural(runDays, "day")} these runs loaded, most recently ${dayLabel(failingDays[failingDays.length - 1])}`}
                 </>
               ) : (
-                <>{plural(failingNames.length, "check")} failed in the recorded runs</>
+                <>
+                  {plural(failingNames.length, "check")} failed in the {plural(runs.length, "run")} of this export
+                </>
               )}
             </p>
-            <p className="mt-2 max-w-[72ch] text-body">
+            {failingGroups.length > 1 ? (
+              <ul className="mt-3 max-w-[72ch] space-y-1.5 text-body">
+                {failingGroups.map((group) => (
+                  <li key={group.name}>
+                    <code>{group.name}</code>, {group.severity}: failed in {plural(group.items.length, "run")}, for{" "}
+                    {group.days.length <= 3
+                      ? group.days.map(dayLabel).join(", ")
+                      : `${group.days.length} days, most recently ${dayLabel(group.days[group.days.length - 1])}`}
+                    .{" "}
+                    {group.severity === "critical"
+                      ? `${group.items.length === 1 ? "The run" : "Each run"} stopped there.${group.recovered ? " The day was loaded again and the check passed." : ""}`
+                      : `${group.items.length === 1 ? "The run" : "The runs"} went on.`}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <p className="mt-3 max-w-[72ch] text-body">
               Latest result: observed{" "}
               <span className="font-medium" data-check="quality.failing_observed">
                 {plain(latestFailure.check.observed)}
@@ -569,8 +621,13 @@ export default async function PipelinePage() {
             </p>
             {latestFailure.check.check_name === "completeness_vs_baseline" ? (
               <p className="mt-2 max-w-[72ch] text-body text-ink-2">
-                This is the pipeline noticing that its source has shrunk. Nothing is wrong with the run: the day really
-                is that small.{" "}
+                {failureInBaselinePeriod
+                  ? `That day lies inside the period the baseline is computed from, so this is not the source shrinking. ${
+                      isWeekend(latestFailure.run.day)
+                        ? `It is a ${weekdayName(latestFailure.run.day)}, and the baseline is a median per hour of day with no day of the week in it.`
+                        : "The baseline is a median over that period: some of its own days sit well below it."
+                    } Nothing is wrong with the run.`
+                  : "This is the pipeline noticing that its source has shrunk. Nothing is wrong with the run: the day really is that small."}{" "}
                 <Link href="/source-health" className="link font-medium text-ink">
                   See the source health report
                 </Link>
@@ -578,7 +635,10 @@ export default async function PipelinePage() {
             ) : null}
             <p className="mt-3 text-caption text-ink-2">
               <span className="sr-only">Source: </span>
-              <code>ops.dq_results</code>, {plural(failing.length, "failed result")} out of {int(dq.results)}
+              <code>ops.dq_results</code>, {plural(failedInAll, "failed result")} out of {int(dq.results)}
+              {failing.length < failedInAll
+                ? `, ${int(failing.length)} of them in the ${plural(runs.length, "run")} of this export`
+                : ""}
             </p>
           </div>
         ) : dq.results > 0 ? (

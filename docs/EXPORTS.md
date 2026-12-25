@@ -24,9 +24,25 @@ How they are produced, in two steps:
 2. DuckDB reads only those Parquet files and builds the JSON documents. The
    JSON is therefore a pure function of `parquet/`.
 
-The examples below are real: they come from the demo sample
-(generated at 2026-12-24T17:38:20Z). Long lists are cut to their first items; the real length is
-given under each example.
+The examples below are real: they come from the demo sample (generated at
+2026-12-24T17:38:20Z), when the lake held two days. Long lists are cut to
+their first items; the length in that file is given under each example ("In
+the real file").
+
+The exports committed since 2026-12-25 (generated at 2026-12-25T19:12:47Z)
+have the same shape, for the 32 days the lake holds after the backfill. Their
+lengths:
+
+| File | Lists in the exports of 2026-12-25 |
+|---|---|
+| `meta.json` | `days_present` 32, `days` 32 |
+| `overview.json` | `by_event_type` 16, `by_day` 32 |
+| `daily_activity.json` | `rows` 896 |
+| `hourly_heatmap.json` | `rows` 746 |
+| `top_repos.json` | `window` 50, `by_day` 32 days of 20 items |
+| `pr_flow.json` | `totals` 2, `rows` 64 |
+| `source_health.json` | `baseline.by_hour` 24, `series` 1,090, `monthly` 36, `ingested_days` 32, `ingested` 746 |
+| `pipeline.json` | `storage.tables` 11, `runs` 30 (a run that stopped early has fewer than 8 tasks; one of them stopped after `discover` and has no check) |
 
 ## Conventions
 
@@ -36,6 +52,11 @@ given under each example.
   `2026-12-21T15:00:00Z`. Days are `YYYY-MM-DD` (UTC days). Months are `YYYY-MM`.
 - Sizes are bytes (integers). Ratios and shares are fractions between 0 and 1
   (a completeness ratio can exceed 1), rounded to 4 decimals.
+- A rounded ratio is a convenience for a reader of the JSON, not a value to
+  format: printing 0.6275 as a percentage with one decimal gives 62.8% where
+  the counts (69,803,760 / 111,241,592) give 62.7%. The two counts of every
+  ratio are in the same file, and the dashboard divides them again
+  (`web/lib/ratios.ts`, decision D20).
 - `null` means "not known", never zero. Example: `completeness_ratio` is `null`
   for an hour of day that has no baseline.
 - Counts are exact. Nothing is sampled or approximated in the aggregates.
@@ -511,7 +532,7 @@ In the real file: `series` has 1088 items; `monthly` has 36 items; `ingested` ha
 
 | Key | Type | Meaning |
 |---|---|---|
-| `baseline.by_hour[]` | object[] | hours of day that have a baseline, with the number of files behind the median. Default sampling covers 15h UTC only |
+| `baseline.by_hour[]` | object[] | hours of day that have a baseline, with the number of files behind the median. Default sampling covers 15h UTC only; another hour of day appears once the loaded days give it 30 files inside the baseline period (all 24 hours in the exports of 2026-12-25) |
 | `warn_below_ratio` | number | threshold of the `completeness_vs_baseline` check (0.8) |
 | `sample_hour_utc` | int | the hour of day sampled every day (15) |
 | `summary` | object | about the daily series at the sample hour: number of hours, how many are missing, first, last, and the ratio and size of the latest one. `hours_in_table` counts every row of `gold.source_health`, other hours included |
@@ -692,17 +713,17 @@ Checks that can appear in `runs[].dq[]`:
 One file per table, zstd compressed. Dates are `date32`, timestamps are
 microseconds with a UTC zone.
 
-| File | Rows (demo) | Columns |
-|---|---|---|
-| `daily_activity.parquet` | 57 | `day` date32, `event_type` string, `is_bot` bool, `events` int64, `distinct_actors` int64, `distinct_repos` int64 |
-| `days.parquet` | 2 | `day` date32, `hours_ingested` int32, `hours_missing` int32, `bronze_files_retained` int32, `bronze_bytes` int64, `bronze_lines` int64, `silver_rows` int64, `silver_bytes` int64, `quarantine_rows` int64, `duplicates_removed` int64, `gold_events` int64 |
-| `dq_results.parquet` | 65 | `run_id` string, `day` date32, `check_name` string, `severity` string, `passed` bool, `observed` double, `expected` double, `comparison` string, `details` string, `checked_at` timestamp |
-| `hourly_heatmap.parquet` | 26 | `day` date32, `hour_utc` int32, `events` int64 |
-| `pipeline_runs.parquet` | 40 | `run_id` string, `day` date32, `task` string, `started_at` timestamp, `finished_at` timestamp, `duration_s` double, `rows_in` int64, `rows_out` int64, `status` string, `metrics` map, `error` string |
-| `pr_flow.parquet` | 4 | `day` date32, `is_bot` bool, `prs_opened` int64, `prs_closed` int64, `prs_merged` int64 |
-| `source_health.parquet` | 1,112 | `hour_ts` timestamp, `file_bytes` int64, `is_missing` bool, `events` int64, `baseline_bytes` int64, `completeness_ratio` double |
-| `storage.parquet` | 13 | `kind` string, `name` string, `rows` int64, `data_files` int32, `bytes` int64, `snapshots` int32 |
-| `top_repos_daily.parquet` | 400 | `day` date32, `repo_name` string, `stars` int64, `forks` int64, `prs_opened` int64, `pushes` int64, `rank` int32 |
+| File | Rows (demo) | Rows (2026-12-25) | Columns |
+|---|---|---|---|
+| `daily_activity.parquet` | 57 | 896 | `day` date32, `event_type` string, `is_bot` bool, `events` int64, `distinct_actors` int64, `distinct_repos` int64 |
+| `days.parquet` | 2 | 32 | `day` date32, `hours_ingested` int32, `hours_missing` int32, `bronze_files_retained` int32, `bronze_bytes` int64, `bronze_lines` int64, `silver_rows` int64, `silver_bytes` int64, `quarantine_rows` int64, `duplicates_removed` int64, `gold_events` int64 |
+| `dq_results.parquet` | 65 | 533 | `run_id` string, `day` date32, `check_name` string, `severity` string, `passed` bool, `observed` double, `expected` double, `comparison` string, `details` string, `checked_at` timestamp |
+| `hourly_heatmap.parquet` | 26 | 746 | `day` date32, `hour_utc` int32, `events` int64 |
+| `pipeline_runs.parquet` | 40 | 321 | `run_id` string, `day` date32, `task` string, `started_at` timestamp, `finished_at` timestamp, `duration_s` double, `rows_in` int64, `rows_out` int64, `status` string, `metrics` map, `error` string |
+| `pr_flow.parquet` | 4 | 64 | `day` date32, `is_bot` bool, `prs_opened` int64, `prs_closed` int64, `prs_merged` int64 |
+| `source_health.parquet` | 1,112 | 1,804 | `hour_ts` timestamp, `file_bytes` int64, `is_missing` bool, `events` int64, `baseline_bytes` int64, `completeness_ratio` double |
+| `storage.parquet` | 13 | 13 | `kind` string, `name` string, `rows` int64, `data_files` int32, `bytes` int64, `snapshots` int32 |
+| `top_repos_daily.parquet` | 400 | 6,400 | `day` date32, `repo_name` string, `stars` int64, `forks` int64, `prs_opened` int64, `pushes` int64, `rank` int32 |
 
 `days.parquet` is the per day reconciliation behind `meta.json`.
 `storage.parquet` has one row per Iceberg table (`kind = table`) and one per
