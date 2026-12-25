@@ -1,0 +1,77 @@
+# Lint and unit tests on the fixtures. No Docker, no object store: the tests use
+# a filesystem Iceberg catalog in a temporary directory and a local HTTP server
+# in place of GH Archive.
+#
+# The web job checks the dashboard against the snapshot of the exports kept in
+# web/data/: lint, types, unit tests and a production build, which fails if a
+# file no longer matches the schemas of web/lib/schemas.ts.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: pipeline/uv.lock
+
+      # Two jars from Maven Central, checked against the SHA-256 pinned in jars.py.
+      - uses: actions/cache@v6
+        with:
+          path: pipeline/jars
+          key: iceberg-jars-${{ hashFiles('pipeline/src/strata/jars.py') }}
+
+      - name: Install (Python 3.12, dependencies, Spark jars)
+        run: make setup
+
+      - name: Lint
+        run: make lint
+
+      - name: Test
+        run: make test
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      # The pnpm version comes from the packageManager field of web/package.json.
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: web/package.json
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install (pnpm, from the lockfile)
+        run: make web-setup
+
+      - name: Lint, typecheck, unit tests, build
+        run: make web-check

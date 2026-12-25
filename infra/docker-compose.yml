@@ -1,0 +1,80 @@
+# Local lakehouse services for Strata (STRATA_ENV=local).
+#
+# Memory budget: 1.0 GB for the whole project, enforced with mem_limit on every
+# service. Default: minio 256m + iceberg-rest 320m = 576m.
+# With the optional airflow-ui profile: + 448m = 1024m.
+# Host ports stay in 9100 to 9199 and bind to loopback only.
+#
+# Spark does not run here: it runs on the host in local mode (see the Makefile).
+#
+# The access key and secret below are throwaway values for a store that only
+# listens on 127.0.0.1. They are not secrets. Override them in infra/.env if
+# you want (see infra/.env.example).
+name: strata
+
+services:
+  minio:
+    # MinIO stopped publishing community images in late 2025 (minio/minio is
+    # gone from Docker Hub and Quay). Chainguard still builds it from source;
+    # its free tier only offers the latest tag, so the digest is pinned here.
+    image: cgr.dev/chainguard/minio@sha256:c993248207127cc1e7d551822093bfc1c23b11b23fa27dea9b97544de95571b7
+    command: ["server", "/data", "--address", ":9000"]
+    environment:
+      MINIO_ROOT_USER: ${STRATA_S3_ACCESS_KEY_ID:-strata-local}
+      MINIO_ROOT_PASSWORD: ${STRATA_S3_SECRET_ACCESS_KEY:-strata-local-only}
+      MINIO_BROWSER: "off"
+      MINIO_UPDATE: "off"
+      GOMEMLIMIT: 200MiB
+    ports:
+      - "127.0.0.1:9100:9000"
+    volumes:
+      - ../data/minio:/data
+    mem_limit: 256m
+    restart: "no"
+
+  iceberg-rest:
+    # Reference REST catalog from the Iceberg project (JDBC catalog behind the
+    # REST protocol). Catalog state is a SQLite file on a bind mount so that
+    # tables survive a container restart.
+    image: apache/iceberg-rest-fixture:1.10.1@sha256:f7d679d30ac9c640bdeb2c015dff533cd3c8f1c7d491ebcb5d436f9a42db1d6f
+    depends_on:
+      - minio
+    environment:
+      CATALOG_WAREHOUSE: s3://${STRATA_BUCKET:-strata}/warehouse
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://minio:9000
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+      CATALOG_URI: jdbc:sqlite:/catalog/iceberg_catalog.db
+      AWS_ACCESS_KEY_ID: ${STRATA_S3_ACCESS_KEY_ID:-strata-local}
+      AWS_SECRET_ACCESS_KEY: ${STRATA_S3_SECRET_ACCESS_KEY:-strata-local-only}
+      AWS_REGION: us-east-1
+      JAVA_TOOL_OPTIONS: "-Xmx192m -XX:+UseSerialGC"
+    ports:
+      - "127.0.0.1:9101:8181"
+    volumes:
+      - ../data/catalog:/catalog
+    mem_limit: 320m
+    restart: "no"
+
+  airflow-ui:
+    # Optional, off by default: `make airflow-ui`, then http://localhost:9180.
+    # A window on the runs that `make dag-test` recorded in the SQLite metadata
+    # database (data/airflow/airflow.db). There is no scheduler and no DAG
+    # processor: nothing can be executed from this UI, it is there to look at
+    # the DAG, its runs and task durations (and to take screenshots).
+    # Same Airflow version as pipeline/pyproject.toml, or the database schema
+    # would not match. Stop it before running the DAG again: SQLite does not
+    # like two writers on each side of the Docker VM (`make dag-test` does it).
+    profiles: ["airflow-ui"]
+    image: apache/airflow:slim-3.4.1-python3.12@sha256:905da62be50f8121ff4ee61efd567bf196ac575dd86f5fce487fdb53ef06f4f8
+    command: ["api-server", "--port", "8080", "--workers", "1"]
+    environment:
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: sqlite:////strata-airflow/airflow.db
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__API__WORKERS: "1"
+    ports:
+      - "127.0.0.1:9180:8080"
+    volumes:
+      - ../data/airflow:/strata-airflow
+    mem_limit: 448m
+    restart: "no"

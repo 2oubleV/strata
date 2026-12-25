@@ -1,0 +1,49 @@
+# data and local state
+/data/
+*.duckdb
+*.duckdb.wal
+spark-warehouse/
+metastore_db/
+derby.log
+logs/
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# node
+node_modules/
+.next/
+out/
+
+# secrets and local env
+.env
+.env.*
+!.env.example
+
+# terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+
+# os / editors
+.DS_Store
+.idea/
+
+# strata: Spark jars downloaded by `make setup` (pinned by SHA-256 in pipeline/src/strata/jars.py)
+pipeline/jars/
+
+# web: build output, generated types and the scratch directory of the
+# screenshot and layout checks (node_modules/ and .next/ are covered above)
+web/.scratch/
+web/next-env.d.ts
+*.tsbuildinfo
+# The snapshot of the exports the site is built from is tracked, although the
+# `data/` rule at the top (the pipeline's downloads) would also match it.
+!/web/data/
+
+# Vercel CLI link (local)
+.vercel/

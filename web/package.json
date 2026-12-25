@@ -1,0 +1,43 @@
+{
+  "name": "strata-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Dashboard of the Strata lakehouse: statically rendered from the pipeline's JSON exports.",
+  "type": "module",
+  "packageManager": "pnpm@9.14.3",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "sync-data": "node scripts/sync-data.mjs",
+    "dev": "node scripts/sync-data.mjs --if-present && next dev --port 3101",
+    "build": "node scripts/sync-data.mjs --if-present && next build",
+    "start": "next start --port 3101",
+    "lint": "eslint .",
+    "typecheck": "next typegen && tsc --noEmit",
+    "test": "node --test \"tests/*.test.ts\"",
+    "check-numbers": "node scripts/check-numbers.mjs",
+    "screenshots": "node scripts/screenshots.mjs"
+  },
+  "dependencies": {
+    "d3-array": "3.2.5",
+    "d3-scale": "4.0.3",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "4.3.5",
+    "@types/d3-array": "3.2.2",
+    "@types/d3-scale": "4.0.9",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "eslint": "10.17.0",
+    "eslint-config-next": "16.5.3",
+    "playwright": "1.66.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "6.0.3"
+  }
+}

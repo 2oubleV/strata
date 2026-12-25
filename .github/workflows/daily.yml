@@ -1,0 +1,91 @@
+# Daily load: runs the Airflow DAG for yesterday (UTC) with `airflow dags test`,
+# which executes the whole DAG in one process. No scheduler, no web server: the
+# only Airflow state is a SQLite file created by `airflow db migrate` inside the
+# job (see docs/DECISIONS.md, "Airflow").
+#
+# Guarded: the job does nothing until the repository variable STRATA_ENABLED is
+# set to `true` (Settings > Secrets and variables > Actions > Variables).
+#
+# Storage is Cloudflare R2 + R2 Data Catalog (STRATA_ENV=r2). Never executed so
+# far: there is no account yet.
+name: daily
+
+on:
+  schedule:
+    # 05:15 UTC: every hourly file of the previous UTC day is published by then.
+    - cron: "15 5 * * *"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "UTC day to load, YYYY-MM-DD (default: yesterday)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: strata-daily
+  cancel-in-progress: false
+
+jobs:
+  run-dag:
+    if: ${{ vars.STRATA_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      STRATA_ENV: r2
+      STRATA_CATALOG_URI: ${{ secrets.STRATA_CATALOG_URI }}
+      STRATA_CATALOG_WAREHOUSE: ${{ secrets.STRATA_CATALOG_WAREHOUSE }}
+      STRATA_CATALOG_TOKEN: ${{ secrets.STRATA_CATALOG_TOKEN }}
+      STRATA_S3_ENDPOINT: ${{ secrets.STRATA_S3_ENDPOINT }}
+      STRATA_S3_ACCESS_KEY_ID: ${{ secrets.STRATA_S3_ACCESS_KEY_ID }}
+      STRATA_S3_SECRET_ACCESS_KEY: ${{ secrets.STRATA_S3_SECRET_ACCESS_KEY }}
+      STRATA_BUCKET: ${{ vars.STRATA_BUCKET }}
+      STRATA_STORAGE_BUDGET_GB: "8"
+      INPUT_DATE: ${{ inputs.date }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: pipeline/uv.lock
+
+      - uses: actions/cache@v6
+        with:
+          path: pipeline/jars
+          key: iceberg-jars-${{ hashFiles('pipeline/src/strata/jars.py') }}
+
+      - name: Install
+        run: make setup
+
+      - name: Pick the day
+        id: day
+        run: |
+          day="${INPUT_DATE:-$(date -u -d 'yesterday' +%F)}"
+          if ! [[ "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "Invalid date: expected YYYY-MM-DD" >&2
+            exit 1
+          fi
+          echo "date=$day" >> "$GITHUB_OUTPUT"
+
+      # `make dag-run` = `airflow db migrate` + `airflow dags test gharchive_daily <day>`.
+      # It exits with a non zero status when a task fails, including a failed
+      # critical data quality check.
+      - name: Run gharchive_daily
+        run: make dag-run DATE=${{ steps.day.outputs.date }}
+
+      - name: Keep the exports of this run
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: exports-${{ steps.day.outputs.date }}
+          path: exports/
+          if-no-files-found: ignore
+          retention-days: 14
