@@ -321,9 +321,11 @@ from `exports/parquet` equal the JSON files.
 
 As of 2026-12-25:
 
-- **Continuous integration.** `ci.yml` ran twice on GitHub Actions, both runs
-  green. In the first, the pipeline job (setup, lint, tests) took 125 s and
-  the dashboard job (lint, typecheck, unit tests, build) 38 s.
+- **Continuous integration.** `ci.yml` runs on GitHub Actions at every push.
+  Its first run, on 2026-12-25, was green: the pipeline job (setup, lint,
+  tests) took 125 s and the dashboard job (lint, typecheck, unit tests,
+  build) 38 s. The current state is the badge of the Actions tab, not this
+  line.
 - **The dashboard.** Vercel (Hobby plan) builds `web/` from this repository at
   every push to `main`, on Node 24; the build observed took 35 s.
   `STRATA_DATA_URL` is not set there, so the pages come from `web/data/`. On

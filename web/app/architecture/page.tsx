@@ -430,7 +430,7 @@ export default async function ArchitecturePage() {
     },
     {
       title: "The continuous integration workflow",
-      text: `ci.yml ran twice on GitHub Actions on ${dayLabel(BACKFILL.on)} and both runs passed. In the first, the pipeline job (setup, lint, tests) took 125 s and the dashboard job (lint, typecheck, unit tests, build) 38 s.`,
+      text: `ci.yml runs on GitHub Actions at every push. Its first run, on ${dayLabel(BACKFILL.on)}, passed: the pipeline job (setup, lint, tests) took 125 s and the dashboard job (lint, typecheck, unit tests, build) 38 s. Later runs are listed in the repository, not here.`,
     },
     {
       title: "This site, deployed",

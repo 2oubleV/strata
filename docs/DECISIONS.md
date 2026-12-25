@@ -277,8 +277,9 @@ screen from the counts as well.
 <https://github.com/2oubleV/strata>, branch `main`, with `exports/` and
 `web/data/` committed for the 32 days.
 
-- **CI.** `ci.yml` ran twice on GitHub Actions, both runs green. First run:
-  the `pipeline` job 125 s, the `web` job 38 s. `daily.yml` has never run: it
+- **CI.** `ci.yml` runs on GitHub Actions at every push; the first three
+  runs, all on 2026-12-25, were green. First run: the `pipeline` job 125 s,
+  the `web` job 38 s. `daily.yml` has never run: it
   is off until the repository variable `STRATA_ENABLED` is true, and there is
   no R2 account.
 - **`setup-uv` is pinned by commit.** `astral-sh/setup-uv@v10` does not exist
