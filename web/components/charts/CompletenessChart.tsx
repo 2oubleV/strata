@@ -266,6 +266,7 @@ export function CompletenessChart({
       subtitle={subtitle}
       source={source}
       table={table}
+      empty={points.length === 0 ? "Nothing to draw yet: the source has not been probed." : undefined}
       tableNote={
         compact
           ? "One row per month. The daily values are on the Source health page."

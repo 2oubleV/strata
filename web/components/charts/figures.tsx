@@ -56,7 +56,8 @@ export function SegmentedBar({ parts, label }: { parts: Part[]; label: string })
               key={part.key}
               title={`${part.label}: ${part.display} (${percentAuto(share)})`}
               className="flex min-w-[3px] items-center overflow-hidden rounded-[4px] px-2 text-caption font-medium"
-              style={{ width: `${share * 100}%`, background: part.color, color: "#ffffff" }}
+              // Near black in both themes: white is under 4.5:1 on these hues.
+              style={{ width: `${share * 100}%`, background: part.color, color: "#0b0b0b" }}
             >
               {share >= 0.14 ? <span className="tabular-nums">{percentAuto(share)}</span> : null}
             </div>

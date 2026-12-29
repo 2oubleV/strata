@@ -381,18 +381,19 @@ export function BarChart({
       </svg>
     );
   } else {
-    const left = 46;
     const right = 10;
     const hasGroups = categories.some((category) => category.group);
     const top = 18;
     const bottomBand = hasGroups ? 42 : 26;
     plotHeight = top + columnsHeight + bottomBand;
-    const { step, breakWidth, centers } = columnLayout(categories, left, width - right);
-
     const y = scaleLinear().domain([0, extent]).range([top + columnsHeight, top]);
     if (!share && domainMax === undefined) y.nice(5);
     const ticks = y.ticks(5);
     const base = y(0);
+
+    // Room for the longest tick label ("2,500 MB"), so it stays in the panel.
+    const left = Math.max(46, Math.ceil(Math.max(...ticks.map((tick) => formatAxis(tick).length)) * 7.8) + 8);
+    const { step, breakWidth, centers } = columnLayout(categories, left, width - right);
 
     const groupCount = stacked ? 1 : series.length;
     const barWidth = stacked
@@ -572,6 +573,7 @@ export function BarChart({
       source={source}
       table={table}
       tableNote={tableNote}
+      empty={categories.length === 0 ? "Nothing to draw yet: no data is loaded." : undefined}
       legend={
         legendItems.length + referenceLegend.length + partialLegend.length > 0 ? (
           <Legend items={[...legendItems, ...referenceLegend, ...partialLegend]} />

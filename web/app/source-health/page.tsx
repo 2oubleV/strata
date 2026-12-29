@@ -102,7 +102,7 @@ export default async function SourceHealthPage() {
         <FigureRow>
           <Figure
             size="hero"
-            className="col-span-2 lg:col-span-1"
+            className="sm:col-span-2 lg:col-span-1"
             check="health.latest_ratio"
             value={latest === null ? "not known" : percentAuto(latest)}
             label={
@@ -427,13 +427,15 @@ export default async function SourceHealthPage() {
           <div className="space-y-3 text-body">
             <p>
               <span className="font-medium">At the source.</span>{" "}
-              {missingProbes.length === 0
-                ? `None of the ${int(summary.hours_sampled)} files sampled since ${
-                    summary.first_hour ? dayLabel(instantDay(summary.first_hour)) : "the start"
-                  } is missing: the feed still publishes every hour, the files are only smaller.`
-                : `${plural(missingProbes.length, "sampled file")} out of ${int(summary.hours_sampled)} ${
-                    missingProbes.length === 1 ? "is" : "are"
-                  } missing at the source.`}
+              {summary.hours_sampled === 0
+                ? "No file has been sampled yet."
+                : missingProbes.length === 0
+                  ? `None of the ${int(summary.hours_sampled)} files sampled since ${
+                      summary.first_hour ? dayLabel(instantDay(summary.first_hour)) : "the start"
+                    } is missing: the files are still published, only smaller.`
+                  : `${plural(missingProbes.length, "sampled file")} out of ${int(summary.hours_sampled)} ${
+                      missingProbes.length === 1 ? "is" : "are"
+                    } missing at the source.`}
             </p>
             {missingProbes.length > 0 ? (
               <p className="text-ink-2">

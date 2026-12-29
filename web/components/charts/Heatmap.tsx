@@ -110,6 +110,7 @@ export function Heatmap({ title, subtitle, source, ariaLabel, rows, unit, defaul
       subtitle={subtitle}
       source={source}
       table={table}
+      empty={rows.length === 0 ? "Nothing to draw yet: no day is loaded." : undefined}
       legend={
         <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-caption text-ink">
           <div className="flex items-center gap-2">

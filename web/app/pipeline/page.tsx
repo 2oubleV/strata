@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { median } from "d3-array";
 import Link from "next/link";
 
 import { BarChart } from "@/components/charts/BarChart";
@@ -80,6 +81,13 @@ function chainTasksRecorded(run: PipelineRun): number {
   return TASK_ORDER.filter((task) => run.tasks.some((item) => item.task === task)).length;
 }
 
+// The task a failed run stopped at, unless a failed critical check already
+// says why: a run can fail on a timeout with every check passed.
+function failedTask(run: PipelineRun): string | null {
+  if (failedCriticals(run).length > 0) return null;
+  return run.tasks.find((task) => task.status !== "success")?.task ?? null;
+}
+
 export default async function PipelinePage() {
   const { meta, pipeline, sourceHealth } = await getDataset();
   const { storage, dq_summary: dq, runs } = pipeline;
@@ -114,6 +122,9 @@ export default async function PipelinePage() {
     group: dayLabel(instantDay(run.started_at)),
     note: `loads ${dayLabel(run.day)}`,
   }));
+  // What a run usually takes: the runs that went through the whole chain.
+  const completeRuns = runs.filter((run) => run.status === "success" && chainTasksRecorded(run) === TASK_ORDER.length);
+  const typicalSeconds = completeRuns.length > 1 ? median(completeRuns, (run) => run.task_seconds) : undefined;
   const slowest = latest ? [...latest.tasks].sort((a, b) => b.duration_s - a.duration_s)[0] : null;
 
   // Layers.
@@ -154,6 +165,9 @@ export default async function PipelinePage() {
     return { name, items, days, recovered, severity: items[0].check.severity };
   });
   const openCritical = failingGroups.some((group) => group.severity === "critical" && !group.recovered);
+  // Said next to the total only when the export holds every critical failure.
+  const criticalFailures = failing.filter((item) => item.check.severity === "critical").length;
+  const criticalsRecovered = dq.failed_critical > 0 && criticalFailures === dq.failed_critical && !openCritical;
   const failedInAll = dq.failed_critical + dq.failed_warning;
   // A completeness warning means two different things: a day inside the
   // period the baseline is computed from cannot be the source shrinking.
@@ -184,7 +198,16 @@ export default async function PipelinePage() {
             check="pipeline.latest_seconds"
             value={latest ? seconds(latest.task_seconds) : "no run"}
             label={latest ? `of task time in the latest run, which loaded ${dayLabel(latest.day)}` : "no run recorded"}
-            detail={latest ? `${instantLabel(latest.started_at)}, ${plural(latest.tasks_recorded, "task")}, ${latest.status}` : undefined}
+            detail={
+              latest ? (
+                <>
+                  {instantLabel(latest.started_at)}, {plural(latest.tasks_recorded, "task")}, {latest.status}.
+                  {typicalSeconds !== undefined
+                    ? ` The median of the ${plural(completeRuns.length, "complete run")} is ${seconds(typicalSeconds)}.`
+                    : null}
+                </>
+              ) : undefined
+            }
             source={
               <>
                 <code>ops.pipeline_runs</code>, {plural(runs.length, "run")} in the export
@@ -195,7 +218,9 @@ export default async function PipelinePage() {
             check="pipeline.dq_passed"
             value={`${int(dq.passed)} of ${int(dq.results)}`}
             label="check results passed, over every run recorded"
-            detail={`${int(dq.failed_critical)} critical failed, ${int(dq.failed_warning)} warnings failed`}
+            detail={`${int(dq.failed_critical)} critical failed${
+              criticalsRecovered ? ", all passed when the day was loaded again" : ""
+            }; ${int(dq.failed_warning)} warnings failed`}
             source={
               <>
                 <code>ops.dq_results</code>, {int(dq.results)} rows
@@ -205,7 +230,13 @@ export default async function PipelinePage() {
           <Figure
             check="pipeline.reconciliation"
             value={int(counts.bronze_lines)}
-            label={reconciled ? "lines read, every one accounted for" : "lines read, not all accounted for"}
+            label={
+              counts.bronze_lines === 0
+                ? "lines read so far"
+                : reconciled
+                  ? "lines read, every one accounted for"
+                  : "lines read, not all accounted for"
+            }
             detail={`${int(counts.silver_events)} in silver, ${int(counts.quarantine)} quarantined, ${int(counts.duplicates_removed)} duplicates removed`}
             source={
               <>
@@ -286,13 +317,14 @@ export default async function PipelinePage() {
                       <th scope="col" className="num">
                         Checks passed
                       </th>
-                      <th scope="col">Failed checks</th>
+                      <th scope="col">What failed</th>
                       <th scope="col">Run id</th>
                     </tr>
                   }
                   rows={runs.map((run) => {
                     const warnings = failedWarnings(run).length;
                     const criticals = failedCriticals(run).length;
+                    const brokenTask = failedTask(run);
                     return (
                       <tr key={run.run_id}>
                         <td>{runLabel(run)}</td>
@@ -318,6 +350,11 @@ export default async function PipelinePage() {
                           {int(run.dq.filter((check) => check.passed).length)} of {int(run.dq.length)}
                         </td>
                         <td>
+                          {brokenTask ? (
+                            <span className="block whitespace-nowrap">
+                              <code>{brokenTask}</code> task
+                            </span>
+                          ) : null}
                           {run.dq.some((check) => !check.passed) ? (
                             run.dq
                               .filter((check) => !check.passed)
@@ -326,8 +363,8 @@ export default async function PipelinePage() {
                                   {check.check_name}
                                 </code>
                               ))
-                          ) : (
-                            <span className="text-ink-2">none</span>
+                          ) : brokenTask ? null : (
+                            <span className="text-ink-2">nothing</span>
                           )}
                         </td>
                         <td>
@@ -457,7 +494,9 @@ export default async function PipelinePage() {
             </span>
           </p>
           <p className="mt-3 text-body">
-            {reconciled ? (
+            {meta.days.length === 0 ? (
+              <Status kind="idle">Nothing to reconcile</Status>
+            ) : reconciled ? (
               <Status kind="good">Reconciled</Status>
             ) : (
               <Status kind="critical">
@@ -645,7 +684,9 @@ export default async function PipelinePage() {
           <div className="mb-8">
             <Note kind="good">Every check passed in every recorded run.</Note>
           </div>
-        ) : null}
+        ) : (
+          <Note kind="idle">No check has run yet.</Note>
+        )}
 
         {latest ? (
           <div>
@@ -827,7 +868,7 @@ export default async function PipelinePage() {
               />
             </div>
             <p className="mt-3 max-w-[68ch] text-caption text-ink-2">
-              {storage.bronze_bytes === 0
+              {storage.bronze_bytes === 0 && storage.used_bytes > 0
                 ? "Bronze is empty because retention purged the raw files after silver was validated. "
                 : ""}
               The last part is the difference between the warehouse listing and the current data files: metadata, and

@@ -2,6 +2,8 @@
 
 import { useId, useState, type ReactNode } from "react";
 
+import { Note } from "@/components/ui/Status";
+
 // A small two or three way switch. Monochrome: the selected option is ink on
 // the page colour, the others secondary ink.
 export function Segmented<T extends string>({
@@ -91,6 +93,7 @@ export function ChartFrame({
   source,
   table,
   tableNote,
+  empty,
   children,
   className = "",
 }: {
@@ -101,6 +104,9 @@ export function ChartFrame({
   source: ReactNode;
   table: ReactNode;
   tableNote?: ReactNode;
+  // Said in place of the plot, its legend and its controls when there is
+  // nothing to draw: bare axes would read as a zero.
+  empty?: string;
   children: ReactNode;
   className?: string;
 }) {
@@ -117,23 +123,25 @@ export function ChartFrame({
             </h3>
             {subtitle ? <p className="mt-1 max-w-[72ch] text-caption text-ink-2">{subtitle}</p> : null}
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {view === "chart" ? controls : null}
-            <Segmented
-              label={`${title}: view`}
-              options={[
-                { value: "chart", label: "Chart" },
-                { value: "table", label: "Table" },
-              ]}
-              value={view}
-              onChange={setView}
-            />
-          </div>
+          {empty ? null : (
+            <div className="flex flex-wrap items-center gap-2">
+              {view === "chart" ? controls : null}
+              <Segmented
+                label={`${title}: view`}
+                options={[
+                  { value: "chart", label: "Chart" },
+                  { value: "table", label: "Table" },
+                ]}
+                value={view}
+                onChange={setView}
+              />
+            </div>
+          )}
         </div>
 
         <div hidden={view !== "chart"}>
-          {legend ? <div className="mt-4">{legend}</div> : null}
-          <div className="mt-4">{children}</div>
+          {legend && !empty ? <div className="mt-4">{legend}</div> : null}
+          <div className="mt-4">{empty ? <Note kind="idle">{empty}</Note> : children}</div>
         </div>
 
         {view === "table" ? (

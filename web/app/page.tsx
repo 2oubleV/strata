@@ -85,7 +85,13 @@ export default async function OverviewPage() {
 
       <Section
         id="source"
-        title={collapsed ? "The source this lakehouse reads is collapsing" : "The source is close to its baseline"}
+        title={
+          latest === null
+            ? "The source has not been measured yet"
+            : collapsed
+              ? "The source this lakehouse reads is collapsing"
+              : "The source is close to its baseline"
+        }
       >
         <div className="grid grid-cols-1 gap-x-10 gap-y-8 lg:grid-cols-[minmax(0,330px)_minmax(0,1fr)]">
           <div>
@@ -109,14 +115,16 @@ export default async function OverviewPage() {
               <Note kind="idle">The source has not been probed yet, so there is no completeness figure.</Note>
             )}
             <div className="mt-6 max-w-[44ch] space-y-3 text-body">
-              <p>
-                GH Archive still publishes its hourly files:{" "}
-                <span data-check="hero.missing">
-                  {int(summary.hours_missing)} of the {int(summary.hours_sampled)}
-                </span>{" "}
-                sampled are missing. {collapsed ? "They have shrunk instead." : null} The baseline is the median size
-                of the same hour of day between {dayLabel(baseline.period.start)} and {dayLabel(baseline.period.end)}.
-              </p>
+              {summary.hours_sampled > 0 ? (
+                <p>
+                  GH Archive still publishes its hourly files:{" "}
+                  <span data-check="hero.missing">
+                    {int(summary.hours_missing)} of the {int(summary.hours_sampled)}
+                  </span>{" "}
+                  sampled are missing. {collapsed ? "They have shrunk instead." : null} The baseline is the median size
+                  of the same hour of day between {dayLabel(baseline.period.start)} and {dayLabel(baseline.period.end)}.
+                </p>
+              ) : null}
               {ratios.length > 0 ? (
                 <p>
                   The {dayCount} loaded here sit{" "}

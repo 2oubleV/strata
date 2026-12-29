@@ -36,6 +36,8 @@ export function Figure({
   );
 }
 
+// One column on a phone: a nine digit count is wider than half of a 375 px
+// screen and would touch the figure next to it.
 export function FigureRow({ children }: { children: ReactNode }) {
-  return <div className="grid grid-cols-2 gap-x-10 gap-y-8 lg:grid-cols-4">{children}</div>;
+  return <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-10 gap-y-8 lg:grid-cols-4">{children}</div>;
 }

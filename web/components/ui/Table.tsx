@@ -2,6 +2,8 @@
 
 import { useState, type ReactNode } from "react";
 
+import { Note } from "./Status";
+
 // A data table on a surface. Wide tables scroll inside their panel, never the
 // page. Long ones show their first rows and say how many are folded.
 export function TablePanel({
@@ -32,6 +34,11 @@ export function TablePanel({
           <tbody>{visible}</tbody>
         </table>
       </div>
+      {rows.length === 0 ? (
+        <div className="p-3">
+          <Note kind="idle">No {rowNoun} yet.</Note>
+        </div>
+      ) : null}
       {folded ? (
         <div className="border-t border-hairline px-3 py-2">
           <button
